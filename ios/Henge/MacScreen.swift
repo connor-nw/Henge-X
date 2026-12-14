@@ -7,7 +7,9 @@ import UIKit
 final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private let stage = CALayer()
     private var holders: [CALayer] = []
-    var screen = CGSize(width: 1180, height: 680)
+    var screen = CGSize(width: 1180, height: 680) {
+        didSet { setNeedsLayout() }
+    }
 
     /// The Mac's pointer, drawn over the screen (fingers have none): in the Mac's points, origin bottom left.
     private var cursor = CGPoint(x: 590, y: 340)
@@ -118,12 +120,23 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         padGestures.contains(g) && padGestures.contains(other)
     }
 
-    /// The arrow at the pointer (the stage is flipped: Core Animation converts).
+    /// The arrow at the pointer (the stage is flipped: Core Animation converts); on the external display instead,
+    /// when the app's windows are there.
     private func placeArrow() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         arrow.position = layer.convert(cursor, from: stage)
+        if let external = MacScreenHub.shared.external {
+            arrow.isHidden = true
+            external.showCursor(cursor)
+        }
         CATransaction.commit()
+    }
+
+    /// An external display came or went: the windows go to it, or come back here.
+    func externalChanged() {
+        refresh()
+        placeArrow()
     }
 
     private func moveCursor(to p: CGPoint) {
@@ -285,6 +298,10 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         CATransaction.setDisableActions(true)
         holders.forEach { $0.removeFromSuperlayer() }
         holders.removeAll()
+        // The windows go on the external display while there is one (the phone is then the trackpad).
+        let external = MacScreenHub.shared.external
+        external?.screen = screen
+        let target = external?.stage ?? stage
         let count = Int(henge_tl_app_window_count())
         for i in 0..<count {
             guard let raw = henge_tl_app_window_layer(Int32(i)) else { continue }
@@ -293,10 +310,11 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
             guard henge_tl_app_window_frame(Int32(i), &x, &y, &w, &h) == 0 else { continue }
             let holder = CALayer()
             holder.anchorPoint = .zero
-            holder.frame = CGRect(x: x, y: y, width: w, height: h)
+            let origin = external?.snapped(CGPoint(x: x, y: y)) ?? CGPoint(x: x, y: y)
+            holder.frame = CGRect(origin: origin, size: CGSize(width: w, height: h))
             root.removeFromSuperlayer()
             holder.addSublayer(root)
-            stage.addSublayer(holder)
+            target.addSublayer(holder)
             holders.append(holder)
         }
         CATransaction.commit()
@@ -670,6 +688,8 @@ struct MacMenuButton: UIViewRepresentable {
 final class MacScreenHub {
     static let shared = MacScreenHub()
     weak var view: MacScreenUIView?
+    /// The external display's view, while a Mac app has one (MacExternalScreen.swift).
+    weak var external: MacExternalUIView?
 }
 
 /// The full-screen place a windowed Mac app runs in: loads it, enters its main, shows its windows.
@@ -717,14 +737,23 @@ struct MacAppScreen: View {
             }
         }
         .statusBarHidden()
+        .modifier(MacExternalScreenModifier())
         .task { await start() }
     }
 
     private func start() async {
         guard !started else { return }
         started = true
-        // 2x at most: the Mac's screen is shown scaled down to fit, and the app draws in software
-        henge_tl_app_set_screen(screen.width, screen.height, min(UIScreen.main.scale, 2))
+        // An external display, if there is one, is the Mac's screen: its view comes a moment after this screen does.
+        var size = screen, scale = min(UIScreen.main.scale, 2) // 2x at most: the app draws in software
+        for _ in 0..<15 where MacScreenHub.shared.external == nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+        if let display = MacScreenHub.shared.external?.window?.windowScene?.screen {
+            (size, scale) = MacExternalUIView.macScreen(for: display)
+            HengeLog.log("macapps", "the Mac's screen is the external display: \(Int(size.width))x\(Int(size.height)) pt at \(scale)x")
+        }
+        MacScreenHub.shared.view?.screen = size
+        MacScreenHub.shared.external?.screen = size
+        henge_tl_app_set_screen(size.width, size.height, scale)
         henge_tl_app_on_change { MacScreenHub.shared.view?.refresh() }
         let path = app.url.path
         HengeLog.log("macapps", "opening \(app.name) with windows (\(path))")

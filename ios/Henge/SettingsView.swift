@@ -20,6 +20,7 @@ struct SettingsView: View {
     @AppStorage(DeckStyle.key) private var deckStyle = DeckStyle.hengeX
     @AppStorage(InstantResume.key) private var instantResume = false
     @AppStorage(MacAppsFeature.key) private var macApps = false
+    @AppStorage(MacExternalUIView.widthKey) private var externalWidth = MacExternalUIView.defaultWidth
 
     /// The second footer paragraph: how you click, given the selected input mode.
     private var inputDescription: String {
@@ -135,6 +136,14 @@ struct SettingsView: View {
                 Section("Mac Apps") {
                     Toggle("Mac apps without macOS", isOn: $macApps)
                     Text("Bring in a .dmg or an .app (the + button on Home) and run it inside Henge X through its own translation layer, without starting a Mac. Programs without windows run today; apps with windows don't yet. Experimental.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                    Picker("On an external display", selection: $externalWidth) {
+                        Text("3840 × 2160").tag(3840)
+                        Text("3200 × 1800").tag(3200)
+                        Text("2880 × 1620").tag(2880)
+                        Text("2560 × 1440").tag(2560)
+                    }
+                    Text("The size of the Mac's screen when a display is connected, in points. Every size is drawn at the display's full resolution: 3840 × 2160 fits the most on a 4K display, 2560 × 1440 shows text as large as a Mac does on a 27-inch display. Applies the next time a Mac app opens.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 .listRowBackground(Desk.card)

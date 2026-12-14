@@ -2820,7 +2820,8 @@ static uint8_t *g_room_pools; /* where the first 32 GB block went: the next 16 G
    (ReservationLifetime::kTransient, FindChunkFromEnd). */
 static TlRoomUse g_room_spare[4];
 static int g_room_nspare;
-static TlRoomUse g_spare_used[16]; /* what was placed in them */
+#define TL_SPARE_USES 64
+static TlRoomUse g_spare_used[TL_SPARE_USES]; /* what was placed in them */
 static int g_nspare_used;
 static pthread_mutex_t g_room_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -2912,7 +2913,7 @@ static void *room_place_prot(size_t len, int prot) {
                 at = map = c;
                 room_use(c, len);
             }
-        for (int z = 0; z < g_room_nspare && !at && len < ((size_t)4 << 30) && !slack; z++) {
+        for (int z = 0; z < g_room_nspare && !at && len < ((size_t)4 << 30) && !slack && g_nspare_used < TL_SPARE_USES; z++) {
             uint8_t *zlo = g_room_spare[z].at, *zhi = zlo + g_room_spare[z].len;
             size_t a = align > ((size_t)256 << 20) ? ((size_t)256 << 20) : align;
             if (len < ((size_t)256 << 20) && a > ((size_t)16 << 20)) a = (size_t)16 << 20;
@@ -2922,7 +2923,7 @@ static void *room_place_prot(size_t len, int prot) {
                     clash = c < g_spare_used[i].at + g_spare_used[i].len && g_spare_used[i].at < c + len;
                 if (!clash) {
                     at = map = c;
-                    if (g_nspare_used < 16) g_spare_used[g_nspare_used++] = (TlRoomUse){c, len};
+                    g_spare_used[g_nspare_used++] = (TlRoomUse){c, len};
                     how = " (over a big block's never-used top)";
                 }
             }
@@ -2967,6 +2968,38 @@ static void *room_place_prot(size_t len, int prot) {
     return r == map ? at : NULL;
 }
 
+/* A reservation of 256 MB to 4 GB (V8's, tagged 255: its tables and code ranges, a few per isolate) over a big block's
+   never-used top, before the system is asked: at 4K they had taken 3.8 GB of the 4 GB the phone leaves below the held
+   room, and IOSurfaces failed (Helium, 2026-12-14). Only there: the held room's other free slots may still be wanted
+   by the program's large blocks (V8's sandbox), which come later. NULL when it does not fit. */
+static void *room_place_spare(size_t len, int prot) {
+    uint8_t *at = NULL;
+    pthread_mutex_lock(&g_room_lock);
+    size_t a = TL_PAGE;
+    while (a * 2 <= len && a < ((size_t)256 << 20)) a *= 2;
+    for (int z = 0; z < g_room_nspare && !at && g_nspare_used < TL_SPARE_USES; z++) {
+        uint8_t *zlo = g_room_spare[z].at, *zhi = zlo + g_room_spare[z].len;
+        for (uint8_t *c = (uint8_t *)(((uintptr_t)zlo + a - 1) & ~(uintptr_t)(a - 1)); c + len <= zhi && !at; c += a) {
+            int clash = 0;
+            for (int i = 0; i < g_nspare_used && !clash; i++)
+                clash = c < g_spare_used[i].at + g_spare_used[i].len && g_spare_used[i].at < c + len;
+            if (!clash) {
+                at = c;
+                g_spare_used[g_nspare_used++] = (TlRoomUse){c, len};
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_room_lock);
+    if (!at) return NULL;
+    if (!room_still_held(at, len) || mmap(at, len, prot, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0) != (void *)at) {
+        tl_log("a %.3f GB reservation over a big block's never-used top at %p: not placed", (double)len / (1 << 30), at);
+        return NULL;
+    }
+    static int said;
+    if (said++ < 40) tl_log("a %.3f GB reservation at %p over a big block's never-used top (before the system's room)", (double)len / (1 << 30), at);
+    return at;
+}
+
 /* ---- the overflow block (the phone) ----
    Once the app's own address space is full (Chromium's Mac build fills it), small mappings fail too: Chromium's shared
    memory (mach_vm_map anywhere), after which its compositor stops the app on a brk (Helium, 2026-12-14:
@@ -2981,7 +3014,7 @@ static void *room_place_prot(size_t len, int prot) {
 static uint8_t *room_place_slab(size_t len) {
     uint8_t *at = NULL;
     pthread_mutex_lock(&g_room_lock);
-    for (int z = 0; z < g_room_nspare && !at && g_nspare_used < 16; z++) {
+    for (int z = 0; z < g_room_nspare && !at && g_nspare_used < TL_SPARE_USES; z++) {
         if (g_room_spare[z].len < len) continue;
         uint8_t *c = g_room_spare[z].at + g_room_spare[z].len - len;
         int clash = 0;
@@ -2997,18 +3030,29 @@ static uint8_t *room_place_slab(size_t len) {
         return NULL;
     return at;
 }
-#define TL_SLAB_BYTES ((size_t)3 << 30)
-#define TL_SLAB_PAGES (TL_SLAB_BYTES / TL_PAGE)
+/* 2 GB: with every small mapping of the program in it (rt_mmap, vm_map, vm_allocate), Helium at 4K used 1 GB of it at
+   most (2026-12-14); the rest of the never-used top is for the program's larger reservations (room_place_spare), which
+   ran short first. */
+#define TL_SLAB_MAX ((size_t)2 << 30)
+#define TL_SLAB_BYTES g_slab_bytes
+#define TL_SLAB_PAGES (g_slab_bytes / TL_PAGE)
+static size_t g_slab_bytes = TL_SLAB_MAX;
 static uint8_t *g_slab;
 static int g_slab_tried;
-static uint8_t g_slab_used[TL_SLAB_PAGES / 8]; /* one bit per page: in use */
+static size_t g_slab_inuse; /* pages */
+static uint8_t g_slab_used[TL_SLAB_MAX / TL_PAGE / 8]; /* one bit per page: in use */
+static void space_watch_start(void);
+static void space_census(const char *why);
 static pthread_mutex_t g_slab_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int slab_bit(size_t i) { return g_slab_used[i >> 3] >> (i & 7) & 1; }
 static void slab_set(size_t i, size_t n, int v) {
     for (size_t k = i; k < i + n; k++) {
+        int was = slab_bit(k);
         if (v) g_slab_used[k >> 3] |= (uint8_t)(1u << (k & 7));
         else g_slab_used[k >> 3] &= (uint8_t)~(1u << (k & 7));
+        if (v && !was) g_slab_inuse++;
+        else if (!v && was) g_slab_inuse--;
     }
 }
 static int slab_owns(const void *at, size_t len) {
@@ -3024,14 +3068,20 @@ static uint8_t *slab_take(size_t len, uint64_t mask) {
     pthread_mutex_lock(&g_slab_lock);
     if (!g_slab && !g_slab_tried && g_room_nspare) {
         g_slab_tried = 1;
-        g_slab = room_place_slab(TL_SLAB_BYTES);
-        if (g_slab) tl_log("the app's address space is full: small mappings go in a %zu MB block at %p from now on",
-                           TL_SLAB_BYTES >> 20, (void *)g_slab);
-        else tl_log("the app's address space is full, and no room for a block for small mappings either");
+        g_slab = room_place_slab(g_slab_bytes);
+        if (g_slab) {
+            tl_log("small mappings go in a %zu MB block at %p from now on (the phone's own address space is left to the system)",
+                   g_slab_bytes >> 20, (void *)g_slab);
+            space_watch_start();
+        } else tl_log("no room for a block for small mappings");
     }
     uint8_t *at = NULL;
     size_t i = 0;
     while (g_slab && !at && i + n <= TL_SLAB_PAGES) {
+        if (step == 1 && !(i & 7) && g_slab_used[i >> 3] == 0xFF) {
+            i += 8;
+            continue;
+        }
         size_t k = i;
         while (k < i + n && !slab_bit(k)) k++;
         if (k < i + n) {
@@ -3046,10 +3096,97 @@ static uint8_t *slab_take(size_t len, uint64_t mask) {
     pthread_mutex_unlock(&g_slab_lock);
     if (g_slab && !at) {
         static int said;
-        if (!said++) tl_log("the %zu MB block for small mappings is full", TL_SLAB_BYTES >> 20);
+        if (!said++) {
+            tl_log("the %zu MB block for small mappings is full", TL_SLAB_BYTES >> 20);
+            space_census("the block for small mappings is full");
+        }
     }
     return at;
 }
+/* The address space outside the held room (the system's: thread stacks, IOSurfaces, mapped files, malloc), watched
+   while a Mac app runs: what is free, how full the overflow block is, and, when room runs short, what holds it (by the
+   regions' tags, as in mach/vm_statistics.h: 1-13 malloc, 21 IOKit, 30 stack, 33 dylib, 51 Core Animation, 88
+   IOSurface, 90 audio, 100 IOAccelerator; 0 untagged, 256 submaps). */
+static int space_scan(uint64_t *free_out, uint64_t *largest_out, uint64_t by_tag[257]) {
+    vm_address_t addr = 0, prev_end = (vm_address_t)1 << 32;
+    uint64_t avail = 0, largest = 0;
+    int regions = 0;
+    if (by_tag) memset(by_tag, 0, 257 * sizeof *by_tag);
+    for (int i = 0; i < 200000; i++) {
+        vm_size_t size = 0;
+        vm_address_t a = addr;
+        natural_t depth = 0;
+        struct vm_region_submap_info_64 info;
+        mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+        if (vm_region_recurse_64(mach_task_self(), &a, &size, &depth, (vm_region_recurse_info_t)&info, &count) != KERN_SUCCESS) break;
+        if (a > prev_end) {
+            avail += a - prev_end;
+            if (a - prev_end > largest) largest = a - prev_end;
+        }
+        int held = 0;
+        for (int h = 0; g_host && h < g_host->high_rooms && !held; h++) {
+            vm_address_t lo = (vm_address_t)g_host->high_room[h], hi = lo + g_host->high_room_bytes[h];
+            held = a >= lo && a + size <= hi;
+        }
+        if (!held && by_tag) by_tag[info.is_submap ? 256 : info.user_tag & 255] += size;
+        if (a + size > prev_end) prev_end = a + size;
+        addr = a + size;
+        regions++;
+    }
+    *free_out = avail;
+    *largest_out = largest;
+    return regions;
+}
+static void space_census(const char *why) {
+    static int said;
+    if (said++ >= 4) return;
+    static uint64_t by_tag[257];
+    uint64_t avail = 0, largest = 0;
+    int regions = space_scan(&avail, &largest, by_tag);
+    tl_log("address space (%s): %llu MB free outside the held room (largest %llu MB), %d regions; overflow block %zu of %zu MB used;"
+           " outside the held room, by tag:", why, (unsigned long long)(avail >> 20), (unsigned long long)(largest >> 20), regions,
+           (size_t)(g_slab_inuse * TL_PAGE >> 20), g_slab ? g_slab_bytes >> 20 : (size_t)0);
+    for (int k = 0; k < 12; k++) {
+        int best = -1;
+        for (int t = 0; t < 257; t++)
+            if (by_tag[t] && (best < 0 || by_tag[t] > by_tag[best])) best = t;
+        if (best < 0 || by_tag[best] < ((uint64_t)8 << 20)) break;
+        tl_log("  tag %d: %llu MB", best, (unsigned long long)(by_tag[best] >> 20));
+        by_tag[best] = 0;
+    }
+}
+static void *space_watch(void *arg) {
+    (void)arg;
+    uint64_t last_free = 0, last_slab = 0;
+    int low = 0;
+    for (;;) {
+        uint64_t avail = 0, largest = 0;
+        space_scan(&avail, &largest, NULL);
+        uint64_t slab = (uint64_t)g_slab_inuse * TL_PAGE;
+        if (llabs((long long)avail - (long long)last_free) >= (128ll << 20) || llabs((long long)slab - (long long)last_slab) >= (128ll << 20)) {
+            tl_log("address space: %llu MB free outside the held room (largest %llu MB); overflow block %llu of %zu MB used",
+                   (unsigned long long)(avail >> 20), (unsigned long long)(largest >> 20), (unsigned long long)(slab >> 20),
+                   g_slab_bytes >> 20);
+            last_free = avail;
+            last_slab = slab;
+        }
+        if (avail < ((uint64_t)768 << 20) && !low++) space_census("less than 768 MB free");
+        sleep(3);
+    }
+    return NULL;
+}
+static void space_watch_start(void) {
+    static int started;
+    if (started++) return;
+    pthread_t t;
+    pthread_attr_t at;
+    pthread_attr_init(&at);
+    pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+    pthread_attr_setstacksize(&at, 256 << 10);
+    if (pthread_create(&t, &at, space_watch, NULL)) tl_log("address space: no watch (no thread)");
+    pthread_attr_destroy(&at);
+}
+
 /* The program unmapped pages of the block: the hold goes back over them, and they are free again. */
 static void slab_give_back(void *addr, size_t len) {
     uint8_t *lo = (uint8_t *)((uintptr_t)addr & ~(uintptr_t)(TL_PAGE - 1));
@@ -3101,6 +3238,11 @@ static void *rt_mmap(void *addr, size_t len, int prot, int flags, int fd, off_t 
     /* ... and, as iOS does, no mapping hinted past the end of the 64 GB (the lowest held block + 64 GB). */
     int past_end = g_host && g_host->high_rooms && getenv("TL_ROOM_ONLY") && addr && !(flags & MAP_FIXED) &&
                    (uint8_t *)addr >= (uint8_t *)g_host->high_room[0] + ((size_t)64 << 30);
+    if (g_host && g_host->high_rooms && len >= ((size_t)256 << 20) && len < ((size_t)4 << 30) && prot == PROT_NONE &&
+        (flags & MAP_ANON) && !(flags & MAP_FIXED)) {
+        void *h = room_place_spare(len, prot);
+        if (h) return h;
+    }
     /* The program's own small mappings (Chromium's, outside PartitionAlloc's pools: anonymous ones and its files) go in
        the overflow block first: the little address space the phone leaves below the held room is then the system's (thread stacks,
        IOSurfaces, the keyboard), which ran out with Helium in it (2026-12-14: "Failed to allocate IOSurface",
@@ -3163,9 +3305,14 @@ extern kern_return_t mach_vm_map(vm_map_t, mach_vm_address_t *, mach_vm_size_t, 
                                  memory_object_offset_t, boolean_t, vm_prot_t, vm_prot_t, vm_inherit_t);
 extern kern_return_t mach_vm_deallocate(vm_map_t, mach_vm_address_t, mach_vm_size_t);
 /* A mapping anywhere that found no room: again in the overflow block (Chromium's shared memory: see g_slab). */
+/* first: before the system is asked (the program's small mappings go in the block first, as in rt_mmap), quietly. */
+static int slab_first(vm_map_t map, mach_vm_size_t size, int flags) {
+    return map == mach_task_self() && (flags & VM_FLAGS_ANYWHERE) && size && size < ((mach_vm_size_t)256 << 20) && g_host &&
+           g_host->high_rooms;
+}
 static kern_return_t map_in_slab(int mach, vm_map_t map, mach_vm_address_t *addr, mach_vm_size_t size, mach_vm_offset_t mask,
                                  int flags, mem_entry_name_port_t obj, memory_object_offset_t off, boolean_t copy, vm_prot_t cur,
-                                 vm_prot_t max_prot, vm_inherit_t inh, kern_return_t kr) {
+                                 vm_prot_t max_prot, vm_inherit_t inh, kern_return_t kr, int first) {
     if (kr != KERN_NO_SPACE || map != mach_task_self() || !(flags & VM_FLAGS_ANYWHERE) || !g_host || !g_host->high_rooms)
         return kr;
     uint8_t *at = slab_take((size_t)size, mask);
@@ -3179,57 +3326,79 @@ static kern_return_t map_in_slab(int mach, vm_map_t map, mach_vm_address_t *addr
         vm_address_t a = (vm_address_t)at;
         k2 = vm_map(map, &a, (vm_size_t)size, 0, fixed, obj, (vm_offset_t)off, copy, cur, max_prot, inh);
     }
-    static int said;
+    static int said, said_first;
     if (k2 != KERN_SUCCESS) {
         slab_give_back(at, (size_t)size);
-        if (said++ < 20) tl_log("a %.2f MB vm_map found no room, and failed in the overflow block too: %d", (double)size / (1 << 20), k2);
+        if (said++ < 20) tl_log("a %.2f MB vm_map failed in the overflow block: %d", (double)size / (1 << 20), k2);
         return kr;
     }
-    if (said++ < 20) tl_log("a %.2f MB vm_map found no room: placed in the overflow block at %p", (double)size / (1 << 20), (void *)at);
+    if (first) {
+        if (!said_first++) tl_log("vm_map: small mappings in the overflow block first (the first at %p)", (void *)at);
+    } else if (said++ < 20)
+        tl_log("a %.2f MB vm_map found no room: placed in the overflow block at %p", (double)size / (1 << 20), (void *)at);
     *addr = (mach_vm_address_t)(uintptr_t)at;
     return KERN_SUCCESS;
 }
 static kern_return_t rt_mach_vm_map_phone(vm_map_t map, mach_vm_address_t *addr, mach_vm_size_t size, mach_vm_offset_t mask, int flags,
                                           mem_entry_name_port_t obj, memory_object_offset_t off, boolean_t copy, vm_prot_t cur,
                                           vm_prot_t max_prot, vm_inherit_t inh) {
+    if (slab_first(map, size, flags) &&
+        map_in_slab(1, map, addr, size, mask, flags, obj, off, copy, cur, max_prot, inh, KERN_NO_SPACE, 1) == KERN_SUCCESS)
+        return KERN_SUCCESS;
     kern_return_t kr = mach_vm_map(map, addr, size, mask, flags, obj, off, copy, cur, max_prot, inh);
-    return map_in_slab(1, map, addr, size, mask, flags, obj, off, copy, cur, max_prot, inh, kr);
+    return map_in_slab(1, map, addr, size, mask, flags, obj, off, copy, cur, max_prot, inh, kr, 0);
 }
 static kern_return_t rt_vm_map_phone(vm_map_t map, vm_address_t *addr, vm_size_t size, vm_address_t mask, int flags,
                                      mem_entry_name_port_t obj, vm_offset_t off, boolean_t copy, vm_prot_t cur, vm_prot_t max_prot,
                                      vm_inherit_t inh) {
+    mach_vm_address_t a = 0;
+    if (slab_first(map, size, flags) &&
+        map_in_slab(0, map, &a, size, mask, flags, obj, off, copy, cur, max_prot, inh, KERN_NO_SPACE, 1) == KERN_SUCCESS) {
+        *addr = (vm_address_t)a;
+        return KERN_SUCCESS;
+    }
     kern_return_t kr = vm_map(map, addr, size, mask, flags, obj, off, copy, cur, max_prot, inh);
-    mach_vm_address_t a = *addr;
-    kr = map_in_slab(0, map, &a, size, mask, flags, obj, off, copy, cur, max_prot, inh, kr);
+    a = *addr;
+    kr = map_in_slab(0, map, &a, size, mask, flags, obj, off, copy, cur, max_prot, inh, kr, 0);
     if (kr == KERN_SUCCESS) *addr = (vm_address_t)a;
     return kr;
 }
 extern kern_return_t mach_vm_allocate(vm_map_t, mach_vm_address_t *, mach_vm_size_t, int);
 /* An allocation anywhere that found no room: again in the overflow block, with its other flags (purgeable, the tag). */
-static kern_return_t allocate_in_slab(vm_map_t map, mach_vm_address_t *addr, mach_vm_size_t size, int flags, kern_return_t kr) {
+static kern_return_t allocate_in_slab(vm_map_t map, mach_vm_address_t *addr, mach_vm_size_t size, int flags, kern_return_t kr, int first) {
     if (kr != KERN_NO_SPACE || map != mach_task_self() || !(flags & VM_FLAGS_ANYWHERE) || !g_host || !g_host->high_rooms)
         return kr;
     uint8_t *at = slab_take((size_t)size, 0);
     if (!at) return kr;
     mach_vm_address_t a = (mach_vm_address_t)(uintptr_t)at;
     kern_return_t k2 = mach_vm_allocate(map, &a, size, (flags & ~VM_FLAGS_ANYWHERE) | VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE);
-    static int said;
+    static int said, said_first;
     if (k2 != KERN_SUCCESS) {
         slab_give_back(at, (size_t)size);
-        if (said++ < 20) tl_log("a %.2f MB vm_allocate found no room, and failed in the overflow block too: %d", (double)size / (1 << 20), k2);
+        if (said++ < 20) tl_log("a %.2f MB vm_allocate (flags %#x) failed in the overflow block: %d", (double)size / (1 << 20), flags, k2);
         return kr;
     }
-    if (said++ < 20) tl_log("a %.2f MB vm_allocate found no room: placed in the overflow block at %p", (double)size / (1 << 20), (void *)at);
+    if (first) {
+        if (!said_first++) tl_log("vm_allocate: small allocations in the overflow block first (the first at %p)", (void *)at);
+    } else if (said++ < 20)
+        tl_log("a %.2f MB vm_allocate found no room: placed in the overflow block at %p", (double)size / (1 << 20), (void *)at);
     *addr = a;
     return KERN_SUCCESS;
 }
 static kern_return_t rt_mach_vm_allocate_phone(vm_map_t map, mach_vm_address_t *addr, mach_vm_size_t size, int flags) {
-    return allocate_in_slab(map, addr, size, flags, mach_vm_allocate(map, addr, size, flags));
+    if (slab_first(map, size, flags) && allocate_in_slab(map, addr, size, flags, KERN_NO_SPACE, 1) == KERN_SUCCESS)
+        return KERN_SUCCESS;
+    return allocate_in_slab(map, addr, size, flags, mach_vm_allocate(map, addr, size, flags), 0);
 }
 static kern_return_t rt_vm_allocate_phone(vm_map_t map, vm_address_t *addr, vm_size_t size, int flags) {
+    mach_vm_address_t a = 0;
+    if (slab_first(map, size, flags) && allocate_in_slab(map, &a, size, flags, KERN_NO_SPACE, 1) == KERN_SUCCESS) {
+        *addr = (vm_address_t)a;
+        return KERN_SUCCESS;
+    }
     kern_return_t kr = vm_allocate(map, addr, size, flags);
-    mach_vm_address_t a = *addr;
-    kr = allocate_in_slab(map, &a, size, flags, kr);
+    a = *addr;
+    kr = allocate_in_slab(map, &a, size, flags, kr, 0);
     if (kr == KERN_SUCCESS) *addr = (vm_address_t)a;
     return kr;
 }

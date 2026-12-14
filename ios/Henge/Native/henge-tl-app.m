@@ -127,7 +127,14 @@ static NSArray<NSString *> *arguments_for(NSString *app, NSString *exe) {
                trap handler in this process, and the renderer's second enabling would be fatal. */
             [args addObjectsFromArray:@[@"--single-process", @"--disable-features=RemoteCoreAnimationAPI,WebAssemblyTrapHandler"]];
         else
-            [args addObjectsFromArray:@[@"--single-process", @"--disable-features=RemoteCoreAnimationAPI"]];
+            /* One renderer for every site, and no spare one: each renderer (and each worker) is a V8 isolate, and each
+               isolate reserves about 1 GB of address space for its pointer tables. On a 4K external display Helium
+               ran out of it after a second tab (2026-12-14: "V8 process OOM (SegmentedTable::InitializeTable
+               (subspace allocation))" on its ServiceWorker thread, after a blank page). */
+            [args addObjectsFromArray:@[
+                @"--single-process", @"--renderer-process-limit=1", @"--process-per-site", @"--disable-site-isolation-trials",
+                @"--disable-features=RemoteCoreAnimationAPI,SpareRendererForSitePerProcess",
+            ]];
         [args addObjectsFromArray:@[
             @"--no-sandbox", @"--test-type", /* no "unsupported command-line flag" bar over the page */
             @"--js-flags=--jitless", @"--use-mock-keychain", @"--no-first-run",

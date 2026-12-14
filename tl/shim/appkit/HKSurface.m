@@ -3,7 +3,12 @@
    it. iOS's Core Animation is not known to show an IOSurface given that way (a Chromium window on the phone showed its
    frame colour and nothing it composited), so once a Mac app runs there, such contents become an image of the
    surface's pixels (copied, so the app may draw on into the surface). HK_SURFACE_COPY=1 does the same on a Mac, to
-   test it. */
+   test it.
+   A large surface (4K and up: a Mac screen on an external display) is not copied: each copy (33 MB a frame at 4K,
+   then Core Animation's own of the image) took the app's last free address space, and the next thread could not get
+   a stack (Helium stopped on its audio thread). Such a surface goes to Core Animation as it is, as WebKit gives
+   its IOSurfaces to the layers on iOS; the compositor draws in another surface while one is shown (Core Animation
+   marks it in use). HK_SURFACE_DIRECT=0 copies every surface, =1 none. */
 #import "HKShim.h"
 #import <IOSurface/IOSurfaceRef.h>
 #import <QuartzCore/QuartzCore.h>
@@ -11,7 +16,18 @@
 
 static IMP g_set_contents, g_contents_changed;
 static char g_surface_key;
-static int g_said;
+static int g_said, g_said_direct;
+
+/* Whether a surface goes to Core Animation as it is (see above): from 4 million pixels, or as HK_SURFACE_DIRECT says. */
+static BOOL shown_as_is(IOSurfaceRef s) {
+    static int mode = -2;
+    if (mode == -2) {
+        const char *e = getenv("HK_SURFACE_DIRECT");
+        mode = e && *e ? atoi(e) : -1;
+    }
+    if (mode >= 0) return mode != 0;
+    return IOSurfaceGetWidth(s) * IOSurfaceGetHeight(s) >= 4000000;
+}
 
 /* The surface's pixels as an image, or NULL for a pixel format this does not know. */
 static CGImageRef image_of_surface(IOSurfaceRef s) {
@@ -35,7 +51,15 @@ static CGImageRef image_of_surface(IOSurfaceRef s) {
 }
 
 static void set_contents(CALayer *self, SEL _cmd, id contents) {
-    if (contents && CFGetTypeID((__bridge CFTypeRef)contents) == IOSurfaceGetTypeID()) {
+    if (contents && CFGetTypeID((__bridge CFTypeRef)contents) == IOSurfaceGetTypeID()
+        && shown_as_is((__bridge IOSurfaceRef)contents)) {
+        IOSurfaceRef s = (__bridge IOSurfaceRef)contents;
+        if (g_said_direct++ < 3)
+            hk_log("an IOSurface as layer contents (%zux%zu, '%.4s'): shown as it is", IOSurfaceGetWidth(s), IOSurfaceGetHeight(s),
+                   (const char *)&(OSType){CFSwapInt32HostToBig(IOSurfaceGetPixelFormat(s))});
+        if (objc_getAssociatedObject(self, &g_surface_key))
+            objc_setAssociatedObject(self, &g_surface_key, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    } else if (contents && CFGetTypeID((__bridge CFTypeRef)contents) == IOSurfaceGetTypeID()) {
         IOSurfaceRef s = (__bridge IOSurfaceRef)contents;
         if (g_said++ < 3)
             hk_log("an IOSurface as layer contents (%zux%zu, '%.4s'): shown as an image", IOSurfaceGetWidth(s), IOSurfaceGetHeight(s),
@@ -53,7 +77,8 @@ static void set_contents(CALayer *self, SEL _cmd, id contents) {
     ((void (*)(id, SEL, id))g_set_contents)(self, _cmd, contents);
 }
 
-/* The app drew again into the surface it already gave: a fresh image of it. */
+/* The app drew again into the surface it already gave: a fresh image of it (a surface shown as it is: Core Animation
+   told, or, with no -setContentsChanged of its own, given the surface again). */
 static void contents_changed(CALayer *self, SEL _cmd) {
     id surface = objc_getAssociatedObject(self, &g_surface_key);
     if (surface) {
@@ -61,6 +86,12 @@ static void contents_changed(CALayer *self, SEL _cmd) {
         if (img) {
             ((void (*)(id, SEL, id))g_set_contents)(self, @selector(setContents:), (__bridge id)img);
             CGImageRelease(img);
+        }
+    } else if (!g_contents_changed) {
+        id contents = self.contents;
+        if (contents && CFGetTypeID((__bridge CFTypeRef)contents) == IOSurfaceGetTypeID()) {
+            ((void (*)(id, SEL, id))g_set_contents)(self, @selector(setContents:), nil);
+            ((void (*)(id, SEL, id))g_set_contents)(self, @selector(setContents:), contents);
         }
     }
     if (g_contents_changed) ((void (*)(id, SEL))g_contents_changed)(self, _cmd);
