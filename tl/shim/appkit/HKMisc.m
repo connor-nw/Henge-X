@@ -2247,3 +2247,20 @@ static BOOL g_customize_touch_bar_item;
 }
 - (void)performClose:(id)sender { [self close]; }
 @end
+
+/* Foundation on the Mac gives every object the comparison methods (-isEqualTo: and the rest of
+   NSComparisonMethods); iOS's Foundation has none of them. Sparkle in Helium 0.23 sends -[NSBundle isEqualTo:]
+   at launch and the app stopped on the unrecognized selector. */
+static NSComparisonResult hk_compare(id a, id b)
+{
+    if (![a respondsToSelector:@selector(compare:)]) return NSOrderedSame;
+    return ((NSComparisonResult (*)(id, SEL, id))objc_msgSend)(a, @selector(compare:), b);
+}
+@implementation NSObject (HKComparisonMethods)
+- (BOOL)isEqualTo:(id)object { return [self isEqual:object]; }
+- (BOOL)isNotEqualTo:(id)object { return ![self isEqual:object]; }
+- (BOOL)isLessThan:(id)object { return hk_compare(self, object) == NSOrderedAscending; }
+- (BOOL)isLessThanOrEqualTo:(id)object { return hk_compare(self, object) != NSOrderedDescending; }
+- (BOOL)isGreaterThan:(id)object { return hk_compare(self, object) == NSOrderedDescending; }
+- (BOOL)isGreaterThanOrEqualTo:(id)object { return hk_compare(self, object) != NSOrderedAscending; }
+@end
