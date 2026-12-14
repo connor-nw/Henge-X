@@ -2755,8 +2755,14 @@ typedef struct { uint8_t *at; size_t len; } TlRoomUse;
 static TlRoomUse g_room_used[32];
 static int g_room_nused;
 static uint8_t *g_room_pools; /* where the first 32 GB block went: the next 16 GB block overlaps it */
-/* Never-used tops of the big blocks (PartitionAlloc's second pool, Oilpan's cage), for small reservations once the
-   held room is full: their owners use them from the bottom, and reach their top half only past 8 GB. */
+/* Never-used tops of the big blocks (Oilpan's cage), for small reservations once the held room is full: their owners
+   use them from the bottom, and reach their top half only past 8 GB.
+   Not PartitionAlloc's pools: anything placed there is taken for PartitionAlloc's own memory. It knows its pools by
+   address range, so a raw_ptr to such a block (BackupRefPtr; a span's end pointer is enough) or a free() of it looks
+   up PartitionAlloc metadata that was never committed, and the process dies (Helium's renderer, 2026-12-14: a
+   0.5 GB block at 0x7600000000, a pointer to its end at 0x7620000000, a SIGBUS reading 0x742000c01e). And
+   PartitionAlloc does use the top of each pool: direct-mapped allocations are reserved from the end
+   (ReservationLifetime::kTransient, FindChunkFromEnd). */
 static TlRoomUse g_room_spare[4];
 static int g_room_nspare;
 static pthread_mutex_t g_room_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -2832,10 +2838,7 @@ static void *room_place_prot(size_t len, int prot) {
         for (uint8_t *c = first; c + len <= hi && !at; c += align) {
             if (room_held(c, len) && room_unused(c, len)) {
                 at = map = c;
-                if (!g_room_pools) {
-                    g_room_pools = c;
-                    if (g_room_nspare < 4) g_room_spare[g_room_nspare++] = (TlRoomUse){c + len * 3 / 4, len / 4};
-                }
+                if (!g_room_pools) g_room_pools = c; /* no spare here: see g_room_spare */
                 room_use(c, len);
             } else if (room_held(c + len / 2, len / 2) && room_unused(c + len / 2, len / 2)) {
                 at = c, map = c + len / 2, maplen = len / 2; /* only the upper half: the lower stays for others */
