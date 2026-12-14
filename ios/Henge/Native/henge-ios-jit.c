@@ -15,6 +15,7 @@
 #if defined(__APPLE__) && TARGET_OS_IPHONE
 
 #include <errno.h>
+#include "../../../tl/loader/tl_loader.h"
 #include <execinfo.h>
 #include <mach/mach.h>
 #include <mach/vm_map.h>        /* vm_remap/vm_protect: mach_vm.h is absent from the iOS SDK */
@@ -152,9 +153,10 @@ static _Thread_local bool g_expecting_jit_trap;
 static struct sigaction g_prev_sigtrap;
 static struct sigaction g_prev_sigbus;
 
-/* A fatal bus error, written to stderr (henge-native.log, a file: nothing is lost when the process dies) with
- * write(2) only, as a signal handler must: the faulting address, pc, lr, x0-x8 and the frames. The frame buffer is
- * static, since nothing here may allocate. */
+/* A fatal SIGBUS or SIGTRAP (a brk: Chromium's CHECKs and immediate crashes end in one), written to stderr
+ * (henge-native.log, a file: nothing is lost when the process dies) with write(2) only, as a signal handler must:
+ * the faulting address, pc, lr, the brk's immediate, esr, x0-x8, then the frames from the faulting frame's fp chain,
+ * each as image + offset for the code tl loaded (backtrace_symbols knows nothing of those images). */
 static void henge_put(const char *s) { (void)!write(STDERR_FILENO, s, strlen(s)); }
 static void henge_put_hex(uint64_t v)
 {
@@ -166,21 +168,72 @@ static void henge_put_hex(uint64_t v)
     b[18] = 0;
     henge_put(b);
 }
-static void *g_bus_frames[64];
-static void henge_report_fatal_bus(siginfo_t *info, void *ctx)
+static void henge_put_dec(unsigned v)
 {
-    henge_put("\n*** FATAL SIGBUS at ");
-    henge_put_hex((uint64_t)(uintptr_t)(info ? info->si_addr : NULL));
+    char b[12];
+    int i = (int)sizeof b - 1;
+    b[i] = 0;
+    do { b[--i] = (char)('0' + v % 10); v /= 10; } while (v && i > 0);
+    henge_put(b + i);
+}
+static void henge_put_addr(uint64_t a)
+{
+    henge_put_hex(a);
+    TlImage *im = tl_image_containing((const void *)(uintptr_t)a);
+    if (!im) return;
+    const char *path = tl_image_path(im), *name = strrchr(path, '/');
+    henge_put(" (");
+    henge_put(name ? name + 1 : path);
+    henge_put(" + ");
+    henge_put_hex(a - (uint64_t)(uintptr_t)tl_image_base(im));
+    henge_put(")");
+}
+static void *g_bus_frames[64];
+static void henge_report_fatal(int sig, siginfo_t *info, void *ctx)
+{
+    henge_put(sig == SIGTRAP ? "\n*** FATAL SIGTRAP (a brk: a failed CHECK or an immediate crash)"
+                             : "\n*** FATAL SIGBUS at ");
+    if (sig != SIGTRAP) henge_put_hex((uint64_t)(uintptr_t)(info ? info->si_addr : NULL));
     if (ctx) {
         ucontext_t *uc = (ucontext_t *)ctx;
-        henge_put(" pc ");
-        henge_put_hex(uc->uc_mcontext->__ss.__pc);
-        henge_put(" lr ");
-        henge_put_hex(uc->uc_mcontext->__ss.__lr);
+        uint64_t pc = uc->uc_mcontext->__ss.__pc;
+        henge_put("\n    pc ");
+        henge_put_addr(pc);
+        henge_put("\n    lr ");
+        henge_put_addr(uc->uc_mcontext->__ss.__lr & 0x0000ffffffffffffull);
+        if (sig == SIGTRAP && pc && !(pc & 3)) { /* the brk was just fetched from there, so it reads */
+            uint32_t insn = *(const volatile uint32_t *)(uintptr_t)pc;
+            henge_put("\n    insn ");
+            henge_put_hex(insn);
+            if ((insn & 0xffe0001fu) == 0xd4200000u) {
+                henge_put(" = brk #");
+                henge_put_dec((insn >> 5) & 0xffffu);
+            }
+        }
+        henge_put("\n    esr ");
+        henge_put_hex(uc->uc_mcontext->__es.__esr);
+        henge_put(" far ");
+        henge_put_hex(uc->uc_mcontext->__es.__far);
         henge_put("\n    x0-x8:");
         for (int i = 0; i < 9; i++) {
             henge_put(" ");
             henge_put_hex(uc->uc_mcontext->__ss.__x[i]);
+        }
+        henge_put("\n    fp ");
+        henge_put_hex(uc->uc_mcontext->__ss.__fp);
+        henge_put(" sp ");
+        henge_put_hex(uc->uc_mcontext->__ss.__sp);
+        henge_put("\n--- frames (fp chain) ---");
+        uint64_t fp = uc->uc_mcontext->__ss.__fp;
+        for (unsigned i = 0; i < 48 && fp && !(fp & 15); i++) {
+            const uint64_t *f = (const uint64_t *)(uintptr_t)fp;
+            uint64_t next = f[0], ret = f[1] & 0x0000ffffffffffffull;
+            henge_put("\n  #");
+            henge_put_dec(i);
+            henge_put(" ");
+            henge_put_addr(ret);
+            if (next <= fp || next - fp > (64ull << 20)) break;
+            fp = next;
         }
     }
     henge_put("\n--- backtrace ---\n");
@@ -201,9 +254,9 @@ static void henge_trap_handler(int sig, siginfo_t *info, void *ctx)
         return;
     }
 
-    /* Not ours: say where it died (a bus error otherwise ends the process with no line at all: HengeLog's crash
-     * handlers leave SIGBUS to this guard), then restore and re-raise so it is not silently swallowed. */
-    if (sig == SIGBUS) henge_report_fatal_bus(info, ctx);
+    /* Not ours: say where it died (either signal otherwise ends the process with no line at all: HengeLog's crash
+     * handlers leave SIGBUS and SIGTRAP to this guard), then restore and re-raise so it is not silently swallowed. */
+    henge_report_fatal(sig, info, ctx);
     struct sigaction *prev = (sig == SIGTRAP) ? &g_prev_sigtrap : &g_prev_sigbus;
     sigaction(sig, prev, NULL);
     raise(sig);

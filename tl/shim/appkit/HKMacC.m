@@ -751,6 +751,258 @@ HK_FN(OSStatus, CMIOObjectGetPropertyData, (uint32_t object, const void *address
     return kHKUnsupportedOperation;
 }
 
+#if !TARGET_OS_OSX
+/* ================================================================ Audio output on the phone
+   A Mac app plays through the HAL output unit (kAudioUnitSubType_HALOutput) bound to a device; iOS has only RemoteIO,
+   in AudioToolbox (the Mac's AudioUnit.framework does not exist here, so those calls went unbound and Helium played
+   YouTube without sound, 2026-12-14: "called a missing symbol: _AudioComponentFindNext"). The AudioUnit calls are
+   answered here from iOS's AudioToolbox: an output unit of the Mac's kinds becomes RemoteIO, the properties that only
+   mean something to a Mac device (which device, its buffer size) are taken as set, and the audio session is made a
+   playback one, so the ring/silent switch does not mute it. The first calls are logged. */
+#include <objc/message.h>
+typedef struct { uint32_t type, subType, manufacturer, flags, flagsMask; } HKAudioComponentDescription;
+enum {
+    kHKAUOutput = 'auou', kHKAUHALOutput = 'ahal', kHKAUDefaultOutput = 'def ', kHKAUSystemOutput = 'sys ', kHKAURemoteIO = 'rioc',
+    kHKAUCurrentDevice = 2000, kHKAUBufferFrameSize = 'fsiz', kHKAUBufferFrameSizeRange = 'fsz#',
+};
+enum { kHKHALSystem = 1, kHKHALDevice = 0x4845, kHKHALStream = 0x4846 }; /* the one output device, and its stream */
+static void *hk_audio_sym(const char *name) {
+    static void *lib;
+    if (!lib) lib = dlopen("/System/Library/Frameworks/AudioToolbox.framework/AudioToolbox", RTLD_NOW | RTLD_GLOBAL);
+    void *f = lib ? dlsym(lib, name) : NULL;
+    if (!f) hk_log("audio: %s not found in AudioToolbox", name);
+    return f;
+}
+#define HK_AUDIO_REAL(ret, name, args, fail) \
+    static ret(*real) args; \
+    if (!real) real = (ret(*) args)hk_audio_sym(#name); \
+    if (!real) return fail;
+static _Atomic int g_hk_audio_said;
+#define HK_AUDIO_LOG(...) \
+    do { \
+        if (atomic_fetch_add(&g_hk_audio_said, 1) < 40) hk_log(__VA_ARGS__); \
+    } while (0)
+static void hk_audio_session(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        Class c = NSClassFromString(@"AVAudioSession");
+        id session = c ? ((id(*)(id, SEL))objc_msgSend)(c, sel_registerName("sharedInstance")) : nil;
+        if (!session) return;
+        NSError *__autoreleasing e1 = nil, *__autoreleasing e2 = nil;
+        BOOL cat = ((BOOL(*)(id, SEL, NSString *, NSError **))objc_msgSend)(session, sel_registerName("setCategory:error:"),
+                                                                            @"AVAudioSessionCategoryPlayback", &e1);
+        BOOL act = ((BOOL(*)(id, SEL, BOOL, NSError **))objc_msgSend)(session, sel_registerName("setActive:error:"), YES, &e2);
+        hk_log("audio: session for playback: category %s, active %s", cat ? "set" : e1.localizedDescription.UTF8String,
+               act ? "yes" : e2.localizedDescription.UTF8String);
+    });
+}
+HK_FN(void *, AudioComponentFindNext, (void *component, const HKAudioComponentDescription *desc)) {
+    HK_AUDIO_REAL(void *, AudioComponentFindNext, (void *, const HKAudioComponentDescription *), NULL)
+    HKAudioComponentDescription d = desc ? *desc : (HKAudioComponentDescription){0};
+    if (d.type == kHKAUOutput && (d.subType == kHKAUHALOutput || d.subType == kHKAUDefaultOutput || d.subType == kHKAUSystemOutput)) {
+        d.subType = kHKAURemoteIO;
+        hk_audio_session();
+    }
+    void *r = real(component, desc ? &d : NULL);
+    HK_AUDIO_LOG("audio: AudioComponentFindNext type '%.4s' subtype '%.4s' -> %p", (const char *)&(uint32_t){__builtin_bswap32(d.type)},
+                 (const char *)&(uint32_t){__builtin_bswap32(d.subType)}, r);
+    return r;
+}
+HK_FN(int32_t, AudioUnitSetProperty, (void *unit, uint32_t prop, uint32_t scope, uint32_t element, const void *data, uint32_t size)) {
+    HK_AUDIO_REAL(int32_t, AudioUnitSetProperty, (void *, uint32_t, uint32_t, uint32_t, const void *, uint32_t), -1)
+    if (prop == kHKAUCurrentDevice || prop == kHKAUBufferFrameSize) {
+        HK_AUDIO_LOG("audio: AudioUnitSetProperty %u (a Mac device's): taken as set", prop);
+        return 0;
+    }
+    int32_t r = real(unit, prop, scope, element, data, size);
+    if (r) HK_AUDIO_LOG("audio: AudioUnitSetProperty %u scope %u element %u: %d", prop, scope, element, r);
+    return r;
+}
+HK_FN(int32_t, AudioUnitGetProperty, (void *unit, uint32_t prop, uint32_t scope, uint32_t element, void *data, uint32_t *size)) {
+    HK_AUDIO_REAL(int32_t, AudioUnitGetProperty, (void *, uint32_t, uint32_t, uint32_t, void *, uint32_t *), -1)
+    if ((prop == kHKAUBufferFrameSize || prop == kHKAUCurrentDevice) && data && size && *size >= 4) {
+        *(uint32_t *)data = prop == kHKAUBufferFrameSize ? 512 : kHKHALDevice;
+        *size = 4;
+        return 0;
+    }
+    if (prop == kHKAUBufferFrameSizeRange && data && size && *size >= 16) {
+        ((double *)data)[0] = 64, ((double *)data)[1] = 4096;
+        *size = 16;
+        return 0;
+    }
+    int32_t r = real(unit, prop, scope, element, data, size);
+    if (r) HK_AUDIO_LOG("audio: AudioUnitGetProperty %u scope %u element %u: %d", prop, scope, element, r);
+    return r;
+}
+HK_FN(int32_t, AudioUnitGetPropertyInfo, (void *unit, uint32_t prop, uint32_t scope, uint32_t element, uint32_t *size, uint8_t *writable)) {
+    HK_AUDIO_REAL(int32_t, AudioUnitGetPropertyInfo, (void *, uint32_t, uint32_t, uint32_t, uint32_t *, uint8_t *), -1)
+    return real(unit, prop, scope, element, size, writable);
+}
+HK_FN(int32_t, AudioComponentInstanceNew, (void *component, void **unit)) {
+    HK_AUDIO_REAL(int32_t, AudioComponentInstanceNew, (void *, void **), -1)
+    int32_t r = real(component, unit);
+    HK_AUDIO_LOG("audio: AudioComponentInstanceNew: %d", r);
+    return r;
+}
+HK_FN(int32_t, AudioComponentInstanceDispose, (void *unit)) {
+    HK_AUDIO_REAL(int32_t, AudioComponentInstanceDispose, (void *), -1)
+    return real(unit);
+}
+HK_FN(int32_t, AudioUnitInitialize, (void *unit)) {
+    HK_AUDIO_REAL(int32_t, AudioUnitInitialize, (void *), -1)
+    int32_t r = real(unit);
+    HK_AUDIO_LOG("audio: AudioUnitInitialize: %d", r);
+    return r;
+}
+HK_FN(int32_t, AudioUnitUninitialize, (void *unit)) {
+    HK_AUDIO_REAL(int32_t, AudioUnitUninitialize, (void *), -1)
+    return real(unit);
+}
+HK_FN(int32_t, AudioOutputUnitStart, (void *unit)) {
+    HK_AUDIO_REAL(int32_t, AudioOutputUnitStart, (void *), -1)
+    hk_audio_session();
+    int32_t r = real(unit);
+    HK_AUDIO_LOG("audio: AudioOutputUnitStart: %d", r);
+    return r;
+}
+HK_FN(int32_t, AudioOutputUnitStop, (void *unit)) {
+    HK_AUDIO_REAL(int32_t, AudioOutputUnitStop, (void *), -1)
+    return real(unit);
+}
+HK_FN(int32_t, AudioUnitReset, (void *unit, uint32_t scope, uint32_t element)) {
+    HK_AUDIO_REAL(int32_t, AudioUnitReset, (void *, uint32_t, uint32_t), -1)
+    return real(unit, scope, element);
+}
+HK_FN(int32_t, AudioUnitRender, (void *unit, void *flags, const void *timestamp, uint32_t bus, uint32_t frames, void *data)) {
+    HK_AUDIO_REAL(int32_t, AudioUnitRender, (void *, void *, const void *, uint32_t, uint32_t, void *), -1)
+    return real(unit, flags, timestamp, bus, frames, data);
+}
+
+/* The HAL (CoreAudio's AudioObject calls) for the same: one built-in stereo output at 48 kHz, float, that RemoteIO
+   plays, and no input. Chromium sizes its stream from it and gave up when iOS's answers did not describe one (the
+   output unit was made, then nothing: 2026-12-14). A property not answered here is logged, the first few. */
+typedef struct { uint32_t selector, scope, element; } HKAOPA;
+enum { kHKHALUnknownProperty = 'who?', kHKHALBadObject = '!obj', kHKHALBadSize = '!siz', kHKHALInput = 'inpt' };
+static int32_t hk_hal_value(uint32_t obj, const HKAOPA *a, uint8_t *v, uint32_t *n, int size_only) {
+#define HK_U32(x) do { *(uint32_t *)v = (uint32_t)(x); *n = 4; return 0; } while (0)
+#define HK_F64(x) do { *(double *)v = (x); *n = 8; return 0; } while (0)
+#define HK_NONE() do { *n = 0; return 0; } while (0)
+#define HK_STR(x) do { CFStringRef str_ = size_only ? NULL : (CFStringRef)CFRetain(CFSTR(x)); memcpy(v, &str_, sizeof str_); \
+                       *n = sizeof str_; return 0; } while (0)
+    if (!a) return kHKHALUnknownProperty;
+    int input = a->scope == kHKHALInput;
+    if (obj == kHKHALSystem) {
+        switch (a->selector) {
+        case 'dOut': case 'sOut': case 'dev#': case 'uidd': HK_U32(kHKHALDevice);
+        case 'duid': memset(v, 0, 32), *n = 32; return 0; /* AudioValueTranslation, filled in AudioObjectGetPropertyData */
+        case 'dIn ': HK_U32(0); /* kAudioObjectUnknown: no input device */
+        case 'inot': HK_U32(0);
+        }
+    } else if (obj == kHKHALDevice) {
+        switch (a->selector) {
+        case 'clas': HK_U32('adev');
+        case 'nsrt': HK_F64(48000);
+        case 'nsr#': ((double *)v)[0] = 48000, ((double *)v)[1] = 48000, *n = 16; return 0;
+        case 'slay': /* AudioBufferList: one buffer of two channels for output, none for input */
+            memset(v, 0, 24);
+            if (!input) *(uint32_t *)v = 1, *(uint32_t *)(v + 8) = 2;
+            *n = 24;
+            return 0;
+        case 'stm#': case 'ownd': if (input) HK_NONE(); HK_U32(kHKHALStream);
+        case 'ltnc': case 'saft': case 'clkd': case 'goin': case 'mute': HK_U32(0);
+        case 'fsiz': HK_U32(512);
+        case 'fsz#': ((double *)v)[0] = 64, ((double *)v)[1] = 4096, *n = 16; return 0;
+        case 'dch2': ((uint32_t *)v)[0] = 1, ((uint32_t *)v)[1] = 2, *n = 8; return 0;
+        case 'srnd': /* AudioChannelLayout: kAudioChannelLayoutTag_Stereo */
+            memset(v, 0, 32);
+            *(uint32_t *)v = (101u << 16) | 2;
+            *n = 32;
+            return 0;
+        case 'tran': HK_U32('bltn');
+        case 'ssrc': HK_U32(input ? 'imic' : 'ispk'); /* the data source: built-in speaker */
+        case 'oink': HK_U32(0xFFFFFFFFu);            /* hog mode: nobody */
+        case 'livn': case 'dflt': case 'sflt': HK_U32(1);
+        case 'akin': HK_U32(kHKHALDevice);
+        case 'volm': *(float *)v = 1.0f, *n = 4; return 0;
+        case 'lnam': case 'lmak': case 'uid ': case 'muid': HK_STR("Henge X");
+        }
+    } else if (obj == kHKHALStream) {
+        switch (a->selector) {
+        case 'clas': HK_U32('astr');
+        case 'ltnc': case 'sdir': HK_U32(0);
+        case 'sfmt': case 'pft ': { /* AudioStreamBasicDescription: 48 kHz, two channels of packed float */
+            double rate = 48000;
+            uint32_t f[8] = {'lpcm', 1 | 8, 8, 1, 8, 2, 32, 0};
+            memcpy(v, &rate, 8), memcpy(v + 8, f, sizeof f), *n = 40;
+            return 0;
+        }
+        }
+    } else
+        return kHKHALBadObject;
+    return kHKHALUnknownProperty;
+#undef HK_U32
+#undef HK_F64
+#undef HK_NONE
+#undef HK_STR
+}
+static void hk_hal_unanswered(uint32_t obj, const HKAOPA *a) {
+    static _Atomic int said;
+    if (a && atomic_fetch_add(&said, 1) < 30)
+        hk_log("audio: HAL object %#x property '%.4s' scope '%.4s' not answered", obj,
+               (const char *)&(uint32_t){__builtin_bswap32(a->selector)}, (const char *)&(uint32_t){__builtin_bswap32(a->scope)});
+}
+HK_FN(int32_t, AudioObjectGetPropertyData, (uint32_t obj, const HKAOPA *a, uint32_t qsize, const void *q, uint32_t *size, void *data)) {
+    if (obj == kHKHALSystem && a && a->selector == 'duid') {
+        /* kAudioHardwarePropertyDeviceForUID (Chromium finds its device by UID with it): an AudioValueTranslation whose
+           output is the device; every UID is the one device's. */
+        if (!size || *size < 32 || !data) return kHKHALBadSize;
+        void *out;
+        uint32_t out_size;
+        memcpy(&out, (uint8_t *)data + 16, sizeof out);
+        memcpy(&out_size, (uint8_t *)data + 24, sizeof out_size);
+        if (out && out_size >= 4) *(uint32_t *)out = kHKHALDevice;
+        *size = 32;
+        return 0;
+    }
+    uint8_t v[64] __attribute__((aligned(16)));
+    uint32_t n = 0;
+    int32_t r = hk_hal_value(obj, a, v, &n, 0);
+    if (r) {
+        hk_hal_unanswered(obj, a);
+        return r;
+    }
+    if (!size) return kHKHALBadSize;
+    uint32_t c = *size < n ? *size : n;
+    if (data && c) memcpy(data, v, c);
+    *size = c;
+    return 0;
+}
+HK_FN(int32_t, AudioObjectGetPropertyDataSize, (uint32_t obj, const HKAOPA *a, uint32_t qsize, const void *q, uint32_t *size)) {
+    uint8_t v[64] __attribute__((aligned(16)));
+    uint32_t n = 0;
+    int32_t r = hk_hal_value(obj, a, v, &n, 1);
+    if (r) hk_hal_unanswered(obj, a);
+    else if (size) *size = n;
+    return r;
+}
+HK_FN(uint8_t, AudioObjectHasProperty, (uint32_t obj, const HKAOPA *a)) {
+    uint8_t v[64] __attribute__((aligned(16)));
+    uint32_t n = 0;
+    return hk_hal_value(obj, a, v, &n, 1) == 0;
+}
+HK_FN(int32_t, AudioObjectIsPropertySettable, (uint32_t obj, const HKAOPA *a, uint8_t *settable)) {
+    if (settable) *settable = a && a->selector == 'fsiz';
+    return 0;
+}
+HK_FN(int32_t, AudioObjectSetPropertyData, (uint32_t obj, const HKAOPA *a, uint32_t qsize, const void *q, uint32_t size, const void *data)) {
+    return 0; /* the buffer size Chromium asks for: RemoteIO picks its own */
+}
+HK_FN(int32_t, AudioObjectAddPropertyListener, (uint32_t obj, const HKAOPA *a, void *proc, void *client)) { return 0; }
+HK_FN(int32_t, AudioObjectRemovePropertyListener, (uint32_t obj, const HKAOPA *a, void *proc, void *client)) { return 0; }
+HK_FN(int32_t, AudioObjectAddPropertyListenerBlock, (uint32_t obj, const HKAOPA *a, void *queue, void *block)) { return 0; }
+HK_FN(int32_t, AudioObjectRemovePropertyListenerBlock, (uint32_t obj, const HKAOPA *a, void *queue, void *block)) { return 0; }
+#endif
+
 /* ================================================================ Security: no keychain, no authorization */
 
 #define SEC_OUT(p) \

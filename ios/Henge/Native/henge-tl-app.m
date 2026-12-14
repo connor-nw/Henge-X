@@ -133,6 +133,12 @@ static NSArray<NSString *> *arguments_for(NSString *app, NSString *exe) {
             @"--js-flags=--jitless", @"--use-mock-keychain", @"--no-first-run",
             @"--no-default-browser-check", @"--disable-component-update", @"--disable-background-networking",
             @"--disable-gpu", @"--disable-gpu-compositing", @"--disable-software-rasterizer", @"--window-position=0,0",
+            /* Camera and microphone through Chromium's fake devices: its Mac capture code CHECKs that it runs on a
+               CFRunLoop thread, which its in-process utility thread is not, and the first page to list devices closed
+               the app (Helium on YouTube, 2026-12-14: brk after CFRunLoopCopyCurrentMode answered NULL, on
+               Chrome_InProcUtilityThread; video_capture_device_factory_apple.mm). The phone's camera is not the Mac's
+               anyway. */
+            @"--use-fake-device-for-media-stream",
             [NSString stringWithFormat:@"--window-size=%d,%d", (int)g_presenter.screen_size.width, (int)g_presenter.screen_size.height],
         ]];
     }

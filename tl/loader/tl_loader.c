@@ -2123,9 +2123,40 @@ static pid_t rt_getppid(void) {
     return p ? pid_of_ns(p->parent_ns) : getpid();
 }
 
+/* Chromium puts SIGTRAP, SIGBUS, SIGSEGV, SIGILL, SIGABRT and SIGFPE back to the default at start (content's
+   SetupSignalHandlers): Henge's crash lines and its JIT trap guard were gone, and every crash ended the app with no
+   line (Helium, 2026-12-14). A request to put one of those back to the default is answered as done and not applied;
+   a handler of the program's own is set as asked. */
+static int keeps_handler(int sig) {
+    return sig == SIGTRAP || sig == SIGBUS || sig == SIGSEGV || sig == SIGILL || sig == SIGABRT || sig == SIGFPE || sig == SIGSYS;
+}
+static int rt_sigaction(int sig, const struct sigaction *act, struct sigaction *old) {
+    if (act && keeps_handler(sig) && act->sa_handler == SIG_DFL) {
+        static int said;
+        if (!said++) tl_log("the program put the crash signals back to the default (kept Henge's)");
+        return old ? sigaction(sig, NULL, old) : 0;
+    }
+    return sigaction(sig, act, old);
+}
+static void (*rt_signal(int sig, void (*handler)(int)))(int) {
+    if (keeps_handler(sig) && handler == SIG_DFL) {
+        struct sigaction o;
+        if (sigaction(sig, NULL, &o) != 0) return SIG_ERR;
+        return o.sa_handler;
+    }
+    return signal(sig, handler);
+}
+
+static void log_caller_frames(void); /* below rt_waitpid */
 static int rt_kill(pid_t pid, int sig) {
     TlProc *p = proc_of_pid(pid);
-    if (!p) return kill(pid, sig);
+    if (!p) {
+        if (sig && (pid == getpid() || pid == 0 || pid == -getpgrp())) {
+            tl_log("the program sent signal %d to the app itself; from:", sig);
+            log_caller_frames();
+        }
+        return kill(pid, sig);
+    }
     if (p->done) { errno = ESRCH; return -1; }
     if (sig) {
         p->kill_requested = sig; /* a thread cannot be killed; it is left to end on its own */
@@ -2276,11 +2307,31 @@ static pid_t rt_waitpid(pid_t pid, int *status, int options) {
     }
 }
 
+/* Who called exit, _exit or kill on the app itself: the frames from the caller's fp chain, as image + offset. Logged
+   because any of them ends the app with no other line. */
+static void log_caller_frames(void) {
+    uintptr_t fp = (uintptr_t)__builtin_frame_address(0);
+    for (int i = 0; i < 24 && fp && !(fp & 15); i++) {
+        const uintptr_t *f = (const uintptr_t *)fp;
+        uintptr_t next = f[0], ret = f[1] & 0x0000ffffffffffffull;
+        TlImage *im = tl_image_containing((const void *)ret);
+        const char *name = im ? strrchr(im->path, '/') : NULL;
+        if (im) tl_log("  #%d %s + 0x%lx", i, name ? name + 1 : im->path, (unsigned long)(ret - (uintptr_t)im->base));
+        else tl_log("  #%d 0x%lx", i, (unsigned long)ret);
+        if (next <= fp || next - fp > ((uintptr_t)64 << 20)) break;
+        fp = next;
+    }
+}
+
 /* exit in a started process ends its thread, not the app. */
 static void rt_exit(int code) {
     int ns = ns_of(__builtin_return_address(0));
     TlProc *p = ns ? g_procs[ns] : NULL;
-    if (!p) exit(code);
+    if (!p) {
+        tl_log("the program called exit(%d), which ends the app; from:", code);
+        log_caller_frames();
+        exit(code);
+    }
     tl_log("process %d called exit(%d)", ns, code);
     fflush(NULL);
     proc_finish(p, code & 0xFF);
@@ -2289,7 +2340,11 @@ static void rt_exit(int code) {
 static void rt__exit(int code) {
     int ns = ns_of(__builtin_return_address(0));
     TlProc *p = ns ? g_procs[ns] : NULL;
-    if (!p) _exit(code);
+    if (!p) {
+        tl_log("the program called _exit(%d), which ends the app; from:", code);
+        log_caller_frames();
+        _exit(code);
+    }
     proc_finish(p, code & 0xFF);
     pthread_exit(NULL);
 }
@@ -2765,6 +2820,8 @@ static uint8_t *g_room_pools; /* where the first 32 GB block went: the next 16 G
    (ReservationLifetime::kTransient, FindChunkFromEnd). */
 static TlRoomUse g_room_spare[4];
 static int g_room_nspare;
+static TlRoomUse g_spare_used[16]; /* what was placed in them */
+static int g_nspare_used;
 static pthread_mutex_t g_room_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static int room_held(uint8_t *at, size_t len) {
@@ -2855,19 +2912,17 @@ static void *room_place_prot(size_t len, int prot) {
                 at = map = c;
                 room_use(c, len);
             }
-        static TlRoomUse spare_used[16];
-        static int nspare_used;
         for (int z = 0; z < g_room_nspare && !at && len < ((size_t)4 << 30) && !slack; z++) {
             uint8_t *zlo = g_room_spare[z].at, *zhi = zlo + g_room_spare[z].len;
             size_t a = align > ((size_t)256 << 20) ? ((size_t)256 << 20) : align;
             if (len < ((size_t)256 << 20) && a > ((size_t)16 << 20)) a = (size_t)16 << 20;
             for (uint8_t *c = (uint8_t *)(((uintptr_t)zlo + a - 1) & ~(uintptr_t)(a - 1)); c + len <= zhi && !at; c += a) {
                 int clash = 0;
-                for (int i = 0; i < nspare_used && !clash; i++)
-                    clash = c < spare_used[i].at + spare_used[i].len && spare_used[i].at < c + len;
+                for (int i = 0; i < g_nspare_used && !clash; i++)
+                    clash = c < g_spare_used[i].at + g_spare_used[i].len && g_spare_used[i].at < c + len;
                 if (!clash) {
                     at = map = c;
-                    if (nspare_used < 16) spare_used[nspare_used++] = (TlRoomUse){c, len};
+                    if (g_nspare_used < 16) g_spare_used[g_nspare_used++] = (TlRoomUse){c, len};
                     how = " (over a big block's never-used top)";
                 }
             }
@@ -2912,7 +2967,104 @@ static void *room_place_prot(size_t len, int prot) {
     return r == map ? at : NULL;
 }
 
+/* ---- the overflow block (the phone) ----
+   Once the app's own address space is full (Chromium's Mac build fills it), small mappings fail too: Chromium's shared
+   memory (mach_vm_map anywhere), after which its compositor stops the app on a brk (Helium, 2026-12-14:
+   "vm_map: (os/kern) no space available", then EXC_BREAKPOINT on the Compositor thread, twice in a row). Those go in
+   one 3 GB block at the top of a big block's never-used top (room_place_slab), page by page: each mapping is put
+   over the block's hold, and the hold goes back over it when the program unmaps it, so the block never has a hole the
+   system could give to someone else. */
+/* The overflow block's place: the very top of a big block's never-used top (the spare slots fill from the bottom), and
+   only once there is one (Oilpan's cage). Never first fit in the held room: placed there before the program's own large
+   reservations, it took V8's 8 GB at 0x7800000000 and Helium closed at once ("Failed to reserve the virtual address
+   space for the V8 sandbox", 2026-12-14). */
+static uint8_t *room_place_slab(size_t len) {
+    uint8_t *at = NULL;
+    pthread_mutex_lock(&g_room_lock);
+    for (int z = 0; z < g_room_nspare && !at && g_nspare_used < 16; z++) {
+        if (g_room_spare[z].len < len) continue;
+        uint8_t *c = g_room_spare[z].at + g_room_spare[z].len - len;
+        int clash = 0;
+        for (int i = 0; i < g_nspare_used && !clash; i++)
+            clash = c < g_spare_used[i].at + g_spare_used[i].len && g_spare_used[i].at < c + len;
+        if (!clash) {
+            at = c;
+            g_spare_used[g_nspare_used++] = (TlRoomUse){c, len};
+        }
+    }
+    pthread_mutex_unlock(&g_room_lock);
+    if (!at || !room_still_held(at, len) || mmap(at, len, PROT_NONE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0) != (void *)at)
+        return NULL;
+    return at;
+}
+#define TL_SLAB_BYTES ((size_t)3 << 30)
+#define TL_SLAB_PAGES (TL_SLAB_BYTES / TL_PAGE)
+static uint8_t *g_slab;
+static int g_slab_tried;
+static uint8_t g_slab_used[TL_SLAB_PAGES / 8]; /* one bit per page: in use */
+static pthread_mutex_t g_slab_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static int slab_bit(size_t i) { return g_slab_used[i >> 3] >> (i & 7) & 1; }
+static void slab_set(size_t i, size_t n, int v) {
+    for (size_t k = i; k < i + n; k++) {
+        if (v) g_slab_used[k >> 3] |= (uint8_t)(1u << (k & 7));
+        else g_slab_used[k >> 3] &= (uint8_t)~(1u << (k & 7));
+    }
+}
+static int slab_owns(const void *at, size_t len) {
+    return g_slab && (const uint8_t *)at >= g_slab && (const uint8_t *)at + len <= g_slab + TL_SLAB_BYTES;
+}
+/* Pages for len bytes, at the alignment mask asks for (an address with none of its bits set), still held: NULL when
+   the block is full or could not be placed. */
+static uint8_t *slab_take(size_t len, uint64_t mask) {
+    if (!g_host || !g_host->high_rooms || !len) return NULL;
+    size_t n = (len + TL_PAGE - 1) / TL_PAGE;
+    size_t step = mask >= TL_PAGE ? (size_t)((mask + 1) / TL_PAGE) : 1;
+    if (!step || n > TL_SLAB_PAGES) return NULL;
+    pthread_mutex_lock(&g_slab_lock);
+    if (!g_slab && !g_slab_tried && g_room_nspare) {
+        g_slab_tried = 1;
+        g_slab = room_place_slab(TL_SLAB_BYTES);
+        if (g_slab) tl_log("the app's address space is full: small mappings go in a %zu MB block at %p from now on",
+                           TL_SLAB_BYTES >> 20, (void *)g_slab);
+        else tl_log("the app's address space is full, and no room for a block for small mappings either");
+    }
+    uint8_t *at = NULL;
+    size_t i = 0;
+    while (g_slab && !at && i + n <= TL_SLAB_PAGES) {
+        size_t k = i;
+        while (k < i + n && !slab_bit(k)) k++;
+        if (k < i + n) {
+            i = (k / step + 1) * step;
+            continue;
+        }
+        uint8_t *c = g_slab + i * TL_PAGE;
+        slab_set(i, n, 1);
+        if (room_still_held(c, n * TL_PAGE)) at = c;
+        else i = (i + n + step - 1) / step * step; /* freed from outside (by the system): left marked, never reused */
+    }
+    pthread_mutex_unlock(&g_slab_lock);
+    if (g_slab && !at) {
+        static int said;
+        if (!said++) tl_log("the %zu MB block for small mappings is full", TL_SLAB_BYTES >> 20);
+    }
+    return at;
+}
+/* The program unmapped pages of the block: the hold goes back over them, and they are free again. */
+static void slab_give_back(void *addr, size_t len) {
+    uint8_t *lo = (uint8_t *)((uintptr_t)addr & ~(uintptr_t)(TL_PAGE - 1));
+    size_t n = (size_t)((uint8_t *)addr + len - lo + TL_PAGE - 1) / TL_PAGE;
+    pthread_mutex_lock(&g_slab_lock);
+    if (mmap(lo, n * TL_PAGE, PROT_NONE, MAP_FIXED | MAP_PRIVATE | MAP_ANON, -1, 0) == (void *)lo)
+        slab_set((size_t)(lo - g_slab) / TL_PAGE, n, 0);
+    pthread_mutex_unlock(&g_slab_lock);
+}
+
 static int rt_munmap(void *addr, size_t len) {
+    if (len && slab_owns(addr, len)) {
+        slab_give_back(addr, len);
+        return 0;
+    }
     if (g_host && g_host->high_rooms) {
         pthread_mutex_lock(&g_room_lock);
         for (int i = 0; i < g_room_nslack; i++)
@@ -2949,6 +3101,18 @@ static void *rt_mmap(void *addr, size_t len, int prot, int flags, int fd, off_t 
     /* ... and, as iOS does, no mapping hinted past the end of the 64 GB (the lowest held block + 64 GB). */
     int past_end = g_host && g_host->high_rooms && getenv("TL_ROOM_ONLY") && addr && !(flags & MAP_FIXED) &&
                    (uint8_t *)addr >= (uint8_t *)g_host->high_room[0] + ((size_t)64 << 30);
+    /* The program's own small mappings (Chromium's, outside PartitionAlloc's pools: anonymous ones and its files) go in
+       the overflow block first: the little address space the phone leaves below the held room is then the system's (thread stacks,
+       IOSurfaces, the keyboard), which ran out with Helium in it (2026-12-14: "Failed to allocate IOSurface",
+       pthread_create EAGAIN, then the app froze when the keyboard opened). */
+    if (!addr && g_host && g_host->high_rooms && len && len < ((size_t)256 << 20) && !(flags & MAP_FIXED)) {
+        uint8_t *at = slab_take(len, 0);
+        if (at) {
+            void *m = mmap(at, len, prot, flags | MAP_FIXED, fd, off);
+            if (m == (void *)at) return m;
+            slab_give_back(at, len);
+        }
+    }
     void *r = room_only || past_end ? (errno = ENOMEM, MAP_FAILED) : mmap(addr, len, prot, flags, fd, off);
     if (r == MAP_FAILED && addr && !(flags & MAP_FIXED) && errno == ENOMEM && !room_only) {
         /* A hint is only a hint (macOS places the mapping elsewhere); iOS fails a mapping hinted past its 64 GB, and
@@ -2956,6 +3120,15 @@ static void *rt_mmap(void *addr, size_t len, int prot, int flags, int fd, off_t 
         static int said;
         if (!said++) tl_log("a mapping hinted at %p failed: again without the hint (and from now on)", addr);
         r = mmap(NULL, len, prot, flags, fd, off);
+    }
+    if (r == MAP_FAILED && g_host && g_host->high_rooms && len < ((size_t)256 << 20) && (flags & MAP_ANON) &&
+        !(flags & MAP_FIXED)) {
+        uint8_t *at = slab_take(len, 0);
+        if (at) {
+            void *m = mmap(at, len, prot, flags | MAP_FIXED, fd, off);
+            if (m == (void *)at) return m;
+            slab_give_back(at, len);
+        }
     }
     if (r == MAP_FAILED && g_host && g_host->high_rooms && len >= ((size_t)1 << 20) && (flags & MAP_ANON) &&
         !(flags & MAP_FIXED)) {
@@ -2984,6 +3157,93 @@ static void *rt_mmap(void *addr, size_t len, int prot, int flags, int fd, off_t 
     }
     return r;
 }
+#if !TARGET_OS_OSX
+/* The phone: mach_vm.h is absent from its SDK, the calls are not. */
+extern kern_return_t mach_vm_map(vm_map_t, mach_vm_address_t *, mach_vm_size_t, mach_vm_offset_t, int, mem_entry_name_port_t,
+                                 memory_object_offset_t, boolean_t, vm_prot_t, vm_prot_t, vm_inherit_t);
+extern kern_return_t mach_vm_deallocate(vm_map_t, mach_vm_address_t, mach_vm_size_t);
+/* A mapping anywhere that found no room: again in the overflow block (Chromium's shared memory: see g_slab). */
+static kern_return_t map_in_slab(int mach, vm_map_t map, mach_vm_address_t *addr, mach_vm_size_t size, mach_vm_offset_t mask,
+                                 int flags, mem_entry_name_port_t obj, memory_object_offset_t off, boolean_t copy, vm_prot_t cur,
+                                 vm_prot_t max_prot, vm_inherit_t inh, kern_return_t kr) {
+    if (kr != KERN_NO_SPACE || map != mach_task_self() || !(flags & VM_FLAGS_ANYWHERE) || !g_host || !g_host->high_rooms)
+        return kr;
+    uint8_t *at = slab_take((size_t)size, mask);
+    if (!at) return kr;
+    int fixed = (flags & ~VM_FLAGS_ANYWHERE) | VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE;
+    kern_return_t k2;
+    if (mach) {
+        mach_vm_address_t a = (mach_vm_address_t)(uintptr_t)at;
+        k2 = mach_vm_map(map, &a, size, 0, fixed, obj, off, copy, cur, max_prot, inh);
+    } else {
+        vm_address_t a = (vm_address_t)at;
+        k2 = vm_map(map, &a, (vm_size_t)size, 0, fixed, obj, (vm_offset_t)off, copy, cur, max_prot, inh);
+    }
+    static int said;
+    if (k2 != KERN_SUCCESS) {
+        slab_give_back(at, (size_t)size);
+        if (said++ < 20) tl_log("a %.2f MB vm_map found no room, and failed in the overflow block too: %d", (double)size / (1 << 20), k2);
+        return kr;
+    }
+    if (said++ < 20) tl_log("a %.2f MB vm_map found no room: placed in the overflow block at %p", (double)size / (1 << 20), (void *)at);
+    *addr = (mach_vm_address_t)(uintptr_t)at;
+    return KERN_SUCCESS;
+}
+static kern_return_t rt_mach_vm_map_phone(vm_map_t map, mach_vm_address_t *addr, mach_vm_size_t size, mach_vm_offset_t mask, int flags,
+                                          mem_entry_name_port_t obj, memory_object_offset_t off, boolean_t copy, vm_prot_t cur,
+                                          vm_prot_t max_prot, vm_inherit_t inh) {
+    kern_return_t kr = mach_vm_map(map, addr, size, mask, flags, obj, off, copy, cur, max_prot, inh);
+    return map_in_slab(1, map, addr, size, mask, flags, obj, off, copy, cur, max_prot, inh, kr);
+}
+static kern_return_t rt_vm_map_phone(vm_map_t map, vm_address_t *addr, vm_size_t size, vm_address_t mask, int flags,
+                                     mem_entry_name_port_t obj, vm_offset_t off, boolean_t copy, vm_prot_t cur, vm_prot_t max_prot,
+                                     vm_inherit_t inh) {
+    kern_return_t kr = vm_map(map, addr, size, mask, flags, obj, off, copy, cur, max_prot, inh);
+    mach_vm_address_t a = *addr;
+    kr = map_in_slab(0, map, &a, size, mask, flags, obj, off, copy, cur, max_prot, inh, kr);
+    if (kr == KERN_SUCCESS) *addr = (vm_address_t)a;
+    return kr;
+}
+extern kern_return_t mach_vm_allocate(vm_map_t, mach_vm_address_t *, mach_vm_size_t, int);
+/* An allocation anywhere that found no room: again in the overflow block, with its other flags (purgeable, the tag). */
+static kern_return_t allocate_in_slab(vm_map_t map, mach_vm_address_t *addr, mach_vm_size_t size, int flags, kern_return_t kr) {
+    if (kr != KERN_NO_SPACE || map != mach_task_self() || !(flags & VM_FLAGS_ANYWHERE) || !g_host || !g_host->high_rooms)
+        return kr;
+    uint8_t *at = slab_take((size_t)size, 0);
+    if (!at) return kr;
+    mach_vm_address_t a = (mach_vm_address_t)(uintptr_t)at;
+    kern_return_t k2 = mach_vm_allocate(map, &a, size, (flags & ~VM_FLAGS_ANYWHERE) | VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE);
+    static int said;
+    if (k2 != KERN_SUCCESS) {
+        slab_give_back(at, (size_t)size);
+        if (said++ < 20) tl_log("a %.2f MB vm_allocate found no room, and failed in the overflow block too: %d", (double)size / (1 << 20), k2);
+        return kr;
+    }
+    if (said++ < 20) tl_log("a %.2f MB vm_allocate found no room: placed in the overflow block at %p", (double)size / (1 << 20), (void *)at);
+    *addr = a;
+    return KERN_SUCCESS;
+}
+static kern_return_t rt_mach_vm_allocate_phone(vm_map_t map, mach_vm_address_t *addr, mach_vm_size_t size, int flags) {
+    return allocate_in_slab(map, addr, size, flags, mach_vm_allocate(map, addr, size, flags));
+}
+static kern_return_t rt_vm_allocate_phone(vm_map_t map, vm_address_t *addr, vm_size_t size, int flags) {
+    kern_return_t kr = vm_allocate(map, addr, size, flags);
+    mach_vm_address_t a = *addr;
+    kr = allocate_in_slab(map, &a, size, flags, kr);
+    if (kr == KERN_SUCCESS) *addr = (vm_address_t)a;
+    return kr;
+}
+static kern_return_t rt_mach_vm_deallocate_phone(vm_map_t map, mach_vm_address_t addr, mach_vm_size_t size) {
+    if (map == mach_task_self() && size && slab_owns((void *)(uintptr_t)addr, (size_t)size)) {
+        slab_give_back((void *)(uintptr_t)addr, (size_t)size);
+        return KERN_SUCCESS;
+    }
+    return mach_vm_deallocate(map, addr, size);
+}
+static kern_return_t rt_vm_deallocate_phone(vm_map_t map, vm_address_t addr, vm_size_t size) {
+    return rt_mach_vm_deallocate_phone(map, (mach_vm_address_t)addr, (mach_vm_size_t)size);
+}
+#endif
 #if TARGET_OS_OSX
 static kern_return_t rt_mach_vm_allocate(vm_map_t map, mach_vm_address_t *addr, mach_vm_size_t size, int flags) {
     uint64_t max = max_map_bytes();
@@ -3086,6 +3346,16 @@ void *tl_runtime_lookup(const char *sym) {
         {"_mach_vm_allocate", (void *)rt_mach_vm_allocate},
         {"_mach_vm_map", (void *)rt_mach_vm_map},
 #endif
+#if !TARGET_OS_OSX
+        {"_mach_vm_map", (void *)rt_mach_vm_map_phone},
+        {"_mach_vm_allocate", (void *)rt_mach_vm_allocate_phone},
+        {"_vm_allocate", (void *)rt_vm_allocate_phone},
+        {"_vm_map", (void *)rt_vm_map_phone},
+        {"_mach_vm_deallocate", (void *)rt_mach_vm_deallocate_phone},
+        {"_vm_deallocate", (void *)rt_vm_deallocate_phone},
+#endif
+        {"_sigaction", (void *)rt_sigaction},
+        {"_signal", (void *)rt_signal},
         {"_dlclose", (void *)rt_dlclose},
         {"_dlsym", (void *)rt_dlsym},
         {"_dladdr", (void *)rt_dladdr},
