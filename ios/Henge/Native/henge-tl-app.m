@@ -4,6 +4,9 @@
 #import <QuartzCore/QuartzCore.h>
 #import <objc/message.h>
 #include <dlfcn.h>
+#include <TargetConditionals.h>
+#include <mach/mach.h>
+#include <os/proc.h>
 #include <stdatomic.h>
 #include <string.h>
 
@@ -250,8 +253,36 @@ static void dump_windows(void) {
     }
 }
 
+/* The app's memory while it runs, every 2 s, logged when it moved by 256 MB or more, or while under 1 GB is left:
+   jetsam ends the process with no signal and no line, so the last of these says whether memory killed it. */
+static dispatch_source_t g_memory_watch;
+static void watch_memory(void) {
+    if (g_memory_watch) return;
+    g_memory_watch = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0,
+                                            dispatch_queue_create("henge.tl.memory", DISPATCH_QUEUE_SERIAL));
+    __block uint64_t logged = 0;
+    dispatch_source_set_timer(g_memory_watch, dispatch_time(DISPATCH_TIME_NOW, 0), 2 * NSEC_PER_SEC, NSEC_PER_SEC / 10);
+    dispatch_source_set_event_handler(g_memory_watch, ^{
+        task_vm_info_data_t info;
+        mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+        if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) return;
+        uint64_t used = info.phys_footprint;
+#if TARGET_OS_IPHONE
+        uint64_t left = os_proc_available_memory();
+#else
+        uint64_t left = UINT64_MAX >> 1; /* no jetsam limit on the Mac */
+#endif
+        uint64_t moved = used > logged ? used - logged : logged - used;
+        if (logged && moved < (256ull << 20) && left >= (1ull << 30)) return;
+        logged = used;
+        fprintf(stderr, "henge: tl: memory: %llu MB used, %llu MB left before jetsam\n", used >> 20, left >> 20);
+    });
+    dispatch_resume(g_memory_watch);
+}
+
 int henge_tl_app_run(void) {
     if (!g_exe) return -1;
+    watch_memory();
     int argc = (int)g_args.count;
     const char **argv = calloc((size_t)argc + 1, sizeof *argv);
     for (int i = 0; i < argc; i++) argv[i] = strdup(g_args[i].UTF8String);
