@@ -71,6 +71,10 @@ final class MacExternalUIView: UIView {
         CATransaction.commit()
     }
 
+    func hideCursor() {
+        arrow.isHidden = true
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         guard let screen = window?.windowScene?.screen else {

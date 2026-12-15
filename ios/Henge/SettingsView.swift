@@ -21,6 +21,7 @@ struct SettingsView: View {
     @AppStorage(InstantResume.key) private var instantResume = false
     @AppStorage(MacAppsFeature.key) private var macApps = false
     @AppStorage(MacExternalUIView.widthKey) private var externalWidth = MacExternalUIView.defaultWidth
+    @State private var showProcessTest = false
 
     /// The second footer paragraph: how you click, given the selected input mode.
     private var inputDescription: String {
@@ -145,6 +146,9 @@ struct SettingsView: View {
                     }
                     Text("The size of the Mac's screen when a display is connected, in points. Every size is drawn at the display's full resolution: 3840 × 2160 fits the most on a 4K display, 2560 × 1440 shows text as large as a Mac does on a 27-inch display. Applies the next time a Mac app opens.")
                         .font(.footnote).foregroundStyle(.secondary)
+                    Button("Test a separate process") { showProcessTest = true }
+                    Text("Starts a second process for Mac apps, turns on JIT in it and shows what it draws: the first step towards several Mac apps at once. Experimental.")
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
                 .listRowBackground(Desk.card)
                 Section("Aspect") {
@@ -186,6 +190,7 @@ struct SettingsView: View {
             .scrollContentBackground(.hidden)
             .background(Desk.page)
             .navigationTitle("Settings")
+            .sheet(isPresented: $showProcessTest) { MacProcessTestView() }
         }
     }
 }

@@ -139,15 +139,28 @@ static NSArray<NSString *> *arguments_for(NSString *app, NSString *exe) {
             @"--no-sandbox", @"--test-type", /* no "unsupported command-line flag" bar over the page */
             @"--js-flags=--jitless", @"--use-mock-keychain", @"--no-first-run",
             @"--no-default-browser-check", @"--disable-component-update", @"--disable-background-networking",
-            @"--disable-gpu", @"--disable-gpu-compositing", @"--disable-software-rasterizer", @"--window-position=0,0",
+            @"--disable-gpu", @"--disable-gpu-compositing", @"--disable-software-rasterizer",
             /* Camera and microphone through Chromium's fake devices: its Mac capture code CHECKs that it runs on a
                CFRunLoop thread, which its in-process utility thread is not, and the first page to list devices closed
                the app (Helium on YouTube, 2026-12-14: brk after CFRunLoopCopyCurrentMode answered NULL, on
                Chrome_InProcUtilityThread; video_capture_device_factory_apple.mm). The phone's camera is not the Mac's
                anyway. */
             @"--use-fake-device-for-media-stream",
-            [NSString stringWithFormat:@"--window-size=%d,%d", (int)g_presenter.screen_size.width, (int)g_presenter.screen_size.height],
         ]];
+        /* The window: the whole screen when the app is the screen (an app opened on its own); on Henge X's desktop
+           (HENGE_VISIBLE_INSETS: its menu bar and Dock), a window of its own among the others, below the menu bar,
+           which the person moves by its tab strip. Chromium takes these over the size it saved. */
+        double top = 0, bottom = 0, w = g_presenter.screen_size.width, h = g_presenter.screen_size.height;
+        const char *insets = getenv("HENGE_VISIBLE_INSETS");
+        if (insets && sscanf(insets, "%lf,%lf", &top, &bottom) == 2 && top >= 0 && bottom >= 0 && top + bottom < h) {
+            int ww = (int)round(w * 0.72), wh = (int)round((h - top - bottom) * 0.88);
+            int x = (int)round((w - ww) / 2), y = (int)round(top + (h - top - bottom - wh) / 3); /* from the top */
+            [args addObjectsFromArray:@[ [NSString stringWithFormat:@"--window-size=%d,%d", ww, wh],
+                                         [NSString stringWithFormat:@"--window-position=%d,%d", x, y] ]];
+        } else {
+            [args addObjectsFromArray:@[ @"--window-position=0,0",
+                                         [NSString stringWithFormat:@"--window-size=%d,%d", (int)w, (int)h] ]];
+        }
     }
 #if TARGET_OS_OSX
     if (getenv("HENGE_TL_EXTRA_ARGS")) /* the Mac test only: more switches, space-separated */
@@ -343,6 +356,23 @@ int henge_tl_app_window_frame(int index, double *x, double *y, double *w, double
     NSRect f = ws[index].frame;
     *x = f.origin.x, *y = f.origin.y, *w = f.size.width, *h = f.size.height;
     return 0;
+}
+
+int henge_tl_app_window_titled(int index) {
+    NSArray<NSWindow *> *ws = shown();
+    if (index < 0 || index >= (int)ws.count) return 0;
+    NSWindow *w = ws[index];
+    return w.level == 0 && !w.parentWindow && w.frame.size.width >= 160 && w.frame.size.height >= 100;
+}
+
+void henge_tl_app_window_set_origin(int index, double x, double y) {
+    NSArray<NSWindow *> *ws = shown();
+    if (index >= 0 && index < (int)ws.count) [ws[index] setFrameOrigin:NSMakePoint(round(x), round(y))];
+}
+
+void henge_tl_app_window_close(int index) {
+    NSArray<NSWindow *> *ws = shown();
+    if (index >= 0 && index < (int)ws.count) [ws[index] performClose:nil];
 }
 
 double henge_tl_app_screen_height(void) { return g_presenter.screen_size.height; }

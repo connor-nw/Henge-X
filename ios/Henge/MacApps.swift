@@ -157,6 +157,8 @@ struct MacAppsView: View {
     @ObservedObject private var store = MacAppsStore.shared
     @Environment(\.dismiss) private var dismiss
     @State private var picking = false
+    @State private var showWoW = false
+    @State private var showDesk = false
 
     var body: some View {
         NavigationStack {
@@ -182,6 +184,14 @@ struct MacAppsView: View {
                     }
                     Button("Add the Sample Programs") { store.addSamples() }
                         .buttonStyle(DeskButtonStyle()).padding(.top, 8)
+                    // The desktop on an external display: several apps at once, a Dock and Files (Bureau.swift).
+                    Button("Desktop on the External Display (experimental)") { showDesk = true }
+                        .buttonStyle(DeskButtonStyle()).padding(.top, 8)
+                        .fullScreenCover(isPresented: $showDesk) { BureauScreen() }
+                    // World of Warcraft in a process of its own, with Slashplayed's runtime (WoWFiles.swift).
+                    Button("World of Warcraft (experimental)") { showWoW = true }
+                        .buttonStyle(DeskButtonStyle()).padding(.top, 8)
+                        .fullScreenCover(isPresented: $showWoW) { WoWScreen(flavor: WoWFiles.flavor) }
                 }
                 .padding(.horizontal, 16).padding(.vertical, 12).deskColumn()
             }
@@ -228,6 +238,7 @@ struct MacAppRunView: View {
     @State private var result: String?
     @State private var confirmDelete = false
     @State private var showScreen = false
+    @State private var showProcessScreen = false
 
     var body: some View {
         ScrollView {
@@ -266,6 +277,11 @@ struct MacAppRunView: View {
                     Button("Open (experimental)") { showScreen = true }
                         .buttonStyle(DeskButtonStyle()).disabled(henge_tl_ran_program() != 0).padding(.top, 16)
                     Text("It runs inside Henge X, one app per launch, without a Mac. Tap to click, scroll with one finger, drag with two, hold for a right click; the keyboard button brings up the keyboard. Quit Henge X (swipe it away) to stop it.")
+                        .font(.system(size: 13)).foregroundStyle(Desk.dim).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
+                    Button("Open in a Separate Process (experimental)") { showProcessScreen = true }
+                        .buttonStyle(DeskButtonStyle()).padding(.top, 16)
+                        .fullScreenCover(isPresented: $showProcessScreen) { MacAppScreen(app: app, separate: true) }
+                    Text("It runs in a process of its own, beside Henge X, with as much memory as Henge X has; the close button quits it. Needs Henge X's built-in JIT.")
                         .font(.system(size: 13)).foregroundStyle(Desk.dim).frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
                 }
                 Button("Delete", role: .destructive) { confirmDelete = true }.padding(.top, 24)

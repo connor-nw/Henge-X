@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Foundation
+import UIKit
 
 /// The private NSExtension API (ExtensionFoundation) that starts an app
 /// extension of Henge's own: the same calls LiveContainer uses to start its
-/// LiveProcess.
-@objc private protocol NSExtensionClassShim {
+/// LiveProcess. Also used for the Mac app process (MacProcess.swift).
+@objc protocol NSExtensionClassShim {
     @objc(extensionWithIdentifier:error:)
     func `extension`(withIdentifier identifier: String) throws -> AnyObject
 }
 
-@objc private protocol NSExtensionShim {
+@objc protocol NSExtensionShim {
     @objc(beginExtensionRequestWithInputItems:completion:)
     func beginExtensionRequest(withInputItems items: [Any], completion: @escaping (NSUUID?) -> Void)
     @objc(pidForRequestIdentifier:)
@@ -20,6 +21,12 @@ import Foundation
     func setRequestCancellationBlock(_ block: @escaping (NSUUID?, NSError?) -> Void)
     @objc(setRequestInterruptionBlock:)
     func setRequestInterruptionBlock(_ block: @escaping (NSUUID?) -> Void)
+    @objc(_kill:)
+    func kill(_ signal: Int32)
+    /// UIKit's (NSExtension+UIViewControllerAdditions): the extension's view controller, hosted here (MacProcess).
+    @objc(instantiateViewControllerWithInputItems:connectionHandler:)
+    func instantiateViewController(withInputItems items: [Any],
+                                   connectionHandler: @escaping (NSUUID?, UIViewController?, NSError?) -> Void)
 }
 
 /// Starts the separate helper process (PlugIns/HengeJITHelper.appex) that debugs Henge.

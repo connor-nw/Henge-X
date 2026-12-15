@@ -1,6 +1,26 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import Foundation
 import StikJIT
+import os
+
+/// What an app extension's process gets from iOS, measured in this one (the JIT helper is Henge X's only extension):
+/// the memory left before jetsam stops it, and the largest block of address space it can reserve. A second Mac app
+/// would run in such a process (a desktop with several apps), so this decides whether one can hold a real app.
+/// Appended to every answer, so Henge X's log shows it.
+private func processProbe() -> String {
+    let available = os_proc_available_memory() >> 20
+    var largest = 0
+    for gb in [256, 128, 64, 32, 16, 8, 4, 2, 1] {
+        let length = gb << 30
+        let p = mmap(nil, length, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0)
+        if p != MAP_FAILED {
+            munmap(p, length)
+            largest = gb
+            break
+        }
+    }
+    return " [helper process: \(available) MB available before jetsam, largest address-space reservation \(largest) GB]"
+}
 
 /// The debugger half of Built-in StikJIT (docs/06-built-in-jit.md).
 ///
@@ -128,13 +148,15 @@ final class HengeJITHelperHandler: NSObject, NSExtensionRequestHandling {
         let info = (context.inputItems.first as? NSExtensionItem)?.userInfo
         let data = info?[HengeJITRequest.itemKey] as? Data
         HengeJITWork.queue.async {
-            let response: HengeJITRequest.Response
+            let probe = processProbe()
+            var response: HengeJITRequest.Response
             if let data, let request = try? JSONDecoder().decode(HengeJITRequest.self, from: data) {
                 response = HengeJITWork.handle(request)
             } else {
                 response = .init(success: false, message: "Henge X's JIT helper received no request.",
                                  txmPresent: nil)
             }
+            response = .init(success: response.success, message: response.message + probe, txmPresent: response.txmPresent)
             let item = NSExtensionItem()
             item.userInfo = [HengeJITRequest.Response.itemKey: (try? JSONEncoder().encode(response)) ?? Data()]
             context.completeRequest(returningItems: [item], completionHandler: nil)

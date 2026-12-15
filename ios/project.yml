@@ -105,6 +105,10 @@ targets:
     dependencies:
       # Built-in StikJIT's debugger process. Embedded into PlugIns/.
       - target: HengeJITHelper
+      # A Mac app's own process (experimental, MacProcess.swift). Embedded into PlugIns/.
+      - target: HengeMacProcess
+      # World of Warcraft's own process (experimental, WoWFiles.swift). Embedded into PlugIns/.
+      - target: HengeWoWProcess
     preBuildScripts:
       - name: Build the engine
         script: |
@@ -121,6 +125,20 @@ targets:
           cp "$SRCROOT/../build/henge-agent.gz" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/henge-agent.gz"
           rm -f "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/tl-samples.dmg"
           cp -X "$SRCROOT/../build/tl-samples.dmg" "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/tl-samples.dmg"
+        basedOnDependencyAnalysis: false
+      - name: Embed Slashplayed's shims
+        # World of Warcraft's process (HengeWoWProcess) opens them from here (make ios-lib builds them).
+        script: |
+          set -e
+          SRC="$SRCROOT/../build/ios/slashplayed"
+          DST="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
+          mkdir -p "$DST"
+          for d in "$SRC"/*.dylib; do
+            cp -f "$d" "$DST/"
+            if [ -n "$EXPANDED_CODE_SIGN_IDENTITY" ] && [ "$CODE_SIGNING_ALLOWED" != "NO" ]; then
+              codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --timestamp=none "$DST/$(basename "$d")"
+            fi
+          done
         basedOnDependencyAnalysis: false
       - name: Embed StikJIT
         # As in Husk: the helper links StikJIT; it lives in the app's Frameworks
@@ -177,3 +195,118 @@ targets:
       # StikJIT 1.9.0 (MPL-2.0, with idevice under MIT), unmodified; embedded by the app's Embed StikJIT.
       - framework: deps/StikJIT.xcframework
         embed: false
+
+  # A Mac app in a process of its own (experimental, Henge/MacProcess.swift): started as the JIT helper is, which then
+  # attaches to it and grants it executable memory as it does Henge X. It runs the app as Henge X does, with the same
+  # code: the JIT region (henge-ios-jit.c), the app's glue (henge-tl-app.m, henge-tl.c) and the translation layer with
+  # Henge's AppKit (libhengetl: `make ios-lib`, which the workflow and the build scripts run before Xcode builds this).
+  HengeMacProcess:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: HengeMacProcess
+        excludes:
+          - "Info.plist"
+      - path: Henge/Native/henge-ios-jit.c
+      - path: Henge/Native/henge-brk.S
+      - path: Henge/Native/henge-tl-app.m
+      - path: Henge/Native/henge-tl.c
+      - path: HengeProcessLink
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(HENGE_BUNDLE_IDENTIFIER).MacProcess
+        INFOPLIST_FILE: HengeMacProcess/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        APPLICATION_EXTENSION_API_ONLY: YES
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CLANG_ENABLE_OBJC_ARC: YES
+        LIBRARY_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(SRCROOT)/../build/ios"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-lhengetl"
+          # Henge's AppKit is found by name at run time (objc_getClass): keep every Objective-C class it has.
+          - "-ObjC"
+          - "-lz"
+          - "-lbz2"
+          - "-lcompression"
+          - "-framework"
+          - "Metal"
+          - "-framework"
+          - "IOSurface"
+          - "-framework"
+          - "AudioToolbox"
+          - "-framework"
+          - "AVFAudio"
+          - "-framework"
+          - "CoreFoundation"
+          - "-framework"
+          - "QuartzCore"
+          - "-framework"
+          - "CoreText"
+          - "-framework"
+          - "ImageIO"
+          - "-framework"
+          - "CoreVideo"
+          - "-framework"
+          - "UniformTypeIdentifiers"
+
+  # World of Warcraft in a process of its own (experimental, Henge/WoWFiles.swift and HengeWoWProcess.m): Blizzard's
+  # unchanged Mac client, loaded by Slashplayed's spguest with its shims (third_party/slashplayed, MIT), which are in
+  # the app's Frameworks/ (the app's "Embed Slashplayed's shims"). Started as the JIT helper is.
+  HengeWoWProcess:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: HengeWoWProcess
+        excludes:
+          - "Info.plist"
+      - path: HengeProcessLink
+      - path: ../third_party/slashplayed/apps/client/spguest.c
+      - path: ../third_party/slashplayed/apps/client/spguest_tlv.S
+      # Slashplayed's Battle.net sign-in, unchanged (its screen is HengeWoWLaunch.m's).
+      - path: ../third_party/slashplayed/apps/client/splogin.m
+      # Read by HengeWoWProcess.m: the games and their Battle.net arguments, and the libraries the shims stand in for.
+      - path: ../third_party/slashplayed/apps/client/flavors.plist
+        buildPhase: resources
+      - path: ../third_party/slashplayed/shims/generated/rewrite-map.txt
+        buildPhase: resources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(HENGE_BUNDLE_IDENTIFIER).WoWProcess
+        INFOPLIST_FILE: HengeWoWProcess/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        APPLICATION_EXTENSION_API_ONLY: YES
+        CODE_SIGN_STYLE: Automatic
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CLANG_ENABLE_OBJC_ARC: YES
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/../../Frameworks"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-framework"
+          - "QuartzCore"
+          - "-framework"
+          - "Security"
+          - "-framework"
+          - "GameController"
+    postBuildScripts:
+      - name: Slashplayed's resources
+        # The client looks up its icon (wow.icns) and throws on a nil path; its TLS trusts the Mac's root
+        # certificates (sproots.plist, made by make ios-lib). Both in this bundle, the client's main bundle.
+        script: |
+          set -e
+          OUT="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
+          : > "$OUT/wow.icns"
+          cp -f "$SRCROOT/../build/ios/slashplayed/sproots.plist" "$OUT/sproots.plist" 2>/dev/null || echo "warning: no sproots.plist (make ios-lib)"
+          # Slashplayed's own addons for an iPhone or iPad, which HengeWoWProcess.m puts in the game's folder.
+          for a in SPMovie SPKeyboard; do
+            mkdir -p "$OUT/addons/$a"
+            cp -f "$SRCROOT/../third_party/slashplayed/addon/$a/$a.toc" "$SRCROOT/../third_party/slashplayed/addon/$a/$a.lua" "$OUT/addons/$a/"
+          done
+        basedOnDependencyAnalysis: false

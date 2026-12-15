@@ -188,7 +188,19 @@ $(IB)/tl/shim/hk_symbols.o: $(IB)/tl/shim/hk_symbols.c
 $(IB)/libhengetl.a: $(TL_IOS_OBJ) $(TL_SHIM_IOS_OBJ) $(IB)/tl/shim/hk_symbols.o
 	rm -f $@
 	xcrun --sdk iphoneos libtool -static -o $@ $(TL_IOS_OBJ) $(TL_SHIM_IOS_OBJ) $(IB)/tl/shim/hk_symbols.o
-ios-lib: $(IB)/libhengevm.a $(IB)/libhengetl.a
+# Slashplayed's shims (third_party/slashplayed, MIT), for World of Warcraft in a process of Henge X's own
+# (ios/HengeWoWProcess): one dylib per macOS library the client imports, built as Slashplayed builds them, and the
+# Mac's root certificates for the client's own TLS (shims/security/spssl.m reads sproots.plist). Made on a Mac.
+SP_SHIMS = third_party/slashplayed/shims
+SP_SHIMS_SRC = $(wildcard $(SP_SHIMS)/*/*.m $(SP_SHIMS)/*/*.c $(SP_SHIMS)/*/*.h $(SP_SHIMS)/*/*.sh $(SP_SHIMS)/generated/*)
+$(IB)/slashplayed/.built: $(SP_SHIMS_SRC)
+	rm -rf $(IB)/slashplayed && mkdir -p $(IB)/slashplayed
+	env -u IPHONEOS_DEPLOYMENT_TARGET -u SDKROOT sh $(SP_SHIMS)/generated/build.sh ios $(CURDIR)/$(IB)/slashplayed
+	security find-certificate -a -p /System/Library/Keychains/SystemRootCertificates.keychain | python3 -I -c \
+	  'import base64, plistlib, re, sys; ders = [base64.b64decode(b) for b in re.findall(r"-----BEGIN CERTIFICATE-----(.*?)-----END CERTIFICATE-----", sys.stdin.read(), re.S)]; plistlib.dump(ders, open(sys.argv[1], "wb"), fmt=plistlib.FMT_BINARY)' \
+	  $(IB)/slashplayed/sproots.plist
+	touch $@
+ios-lib: $(IB)/libhengevm.a $(IB)/libhengetl.a $(IB)/slashplayed/.built
 .PHONY: ios-lib
 
 # The app's glue to it (ios/Henge/Native/henge-tl.c) on the Mac: import a disk image, describe what it holds, run a program.
@@ -205,18 +217,21 @@ $(B)/test_tl_app: tests/test_tl_app.m ios/Henge/Native/henge-tl-app.m ios/Henge/
 	  -framework CoreText -framework ImageIO -framework IOSurface -framework CoreVideo -framework UniformTypeIdentifiers \
 	  -lz -lbz2 -lcompression -o $@
 # Sample Mac programs for the app's Mac apps screen, as a disk image (read by the same import path as anyone's).
-$(B)/tl-samples.dmg: tests/tl/exit3.c tl/tests/hello.c tl/tests/fnd.m tl/tests/swifty.swift tl/tests/cxx.cpp tl/tests/fw.m tl/tests/fwapp.m | $(B)
+$(B)/tl-samples.dmg: tests/tl/exit3.c tl/tests/hello.c tl/tests/fnd.m tl/tests/swifty.swift tl/tests/cxx.cpp tl/tests/fw.m tl/tests/fwapp.m \
+                    tl/tests/apps/HelloAppKit.m | $(B)
 	# These are Mac programs: when Xcode runs this (the iOS app's build phase) SDKROOT names the iPhoneOS SDK,
 	# whose Foundation has no NSURLHandle.h and so on. Build them against the macOS SDK whatever the caller set.
 	env -u IPHONEOS_DEPLOYMENT_TARGET -u TARGETED_DEVICE_FAMILY -u SDK_NAME -u PLATFORM_NAME \
 	    SDKROOT="$$(env -u SDKROOT xcrun --sdk macosx --show-sdk-path)" \
-	    $(MAKE) -C tl build/hello build/fnd build/swifty build/cxx build/FW.app/Contents/MacOS/fwapp
+	    $(MAKE) -C tl build/hello build/fnd build/swifty build/cxx build/FW.app/Contents/MacOS/fwapp \
+	    build/HelloAppKit.app/Contents/MacOS/HelloAppKit
 	rm -rf $(B)/tl-samples $@ && mkdir -p $(B)/tl-samples
 	cp tl/build/hello "$(B)/tl-samples/Hello (C)"
 	cp tl/build/fnd "$(B)/tl-samples/Foundation sample"
 	cp tl/build/swifty "$(B)/tl-samples/Swift sample"
 	cp tl/build/cxx "$(B)/tl-samples/C++ sample"
 	ditto tl/build/FW.app "$(B)/tl-samples/Framework sample.app"
+	ditto tl/build/HelloAppKit.app "$(B)/tl-samples/Hello AppKit.app" # one window, a label and a button: the smallest app with windows
 	hdiutil create -quiet -srcfolder $(B)/tl-samples -volname "Henge Samples" -fs HFS+ -format UDZO $@
 	xattr -c $@ # codesign refuses an app holding a file with Finder information
 

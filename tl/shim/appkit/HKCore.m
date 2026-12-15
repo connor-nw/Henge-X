@@ -612,8 +612,16 @@ static NSEventModifierFlags g_modifiers;
     __unsafe_unretained NSView *_mouseDownView;
     __unsafe_unretained NSView *_hoverView;
     NSEvent *_currentEvent;
+    BOOL _fixed; /* setMovable:NO (Chromium's modal sheets) */
 }
 @end
+
+/* Moving a window with the pointer, as the window server does on a Mac: once a press lands where the app's content
+   view answers no view (Chromium's tab strip background, a "draggable background": its hitTest: answers nil so that
+   the window server moves the window), or the app calls performWindowDragWithEvent: (a frame view's mouseDown:), the
+   window follows the pointer until the button comes up. The start: the pointer and the window's origin on the screen. */
+static __unsafe_unretained NSWindow *g_dragging;
+static NSPoint g_drag_from, g_drag_origin;
 
 static NSArray<NSString *> *window_notifications(void) {
     return @[ @"NSWindowDidResizeNotification", @"NSWindowDidMoveNotification", @"NSWindowWillMoveNotification",
@@ -776,11 +784,11 @@ static SEL delegate_selector(NSString *note, NSString *prefix) {
 /* Normal windows stay on the screen (AppKit keeps a title bar reachable; here the screen is all there is to see). */
 - (NSRect)constrainFrameRect:(NSRect)frame toScreen:(NSScreen *)screen {
     if (_level != 0 || _parentWindow) return frame;
-    NSSize s = hk_presenter()->screen_size;
-    if (frame.size.width >= s.width) frame.origin.x = 0;
-    else frame.origin.x = MIN(MAX(frame.origin.x, 0), s.width - frame.size.width);
-    if (frame.size.height >= s.height) frame.origin.y = s.height - frame.size.height;
-    else frame.origin.y = MIN(MAX(frame.origin.y, 0), s.height - frame.size.height);
+    NSRect v = [NSScreen mainScreen].visibleFrame; /* the whole screen, unless a desktop keeps some of it */
+    if (frame.size.width >= v.size.width) frame.origin.x = v.origin.x;
+    else frame.origin.x = MIN(MAX(frame.origin.x, NSMinX(v)), NSMaxX(v) - frame.size.width);
+    if (frame.size.height >= v.size.height) frame.origin.y = NSMaxY(v) - frame.size.height;
+    else frame.origin.y = MIN(MAX(frame.origin.y, NSMinY(v)), NSMaxY(v) - frame.size.height);
     return frame;
 }
 
@@ -998,9 +1006,28 @@ static BOOL is_mouse(NSEventType t) {
     NSEventType t = event.type;
     if (is_mouse(t)) {
         NSPoint p = event.locationInWindow;
+        /* The window being moved by the pointer takes the drag and the release (see g_dragging). */
+        if (g_dragging == self && (t == NSEventTypeLeftMouseDragged || t == NSEventTypeLeftMouseUp)) {
+            if (t == NSEventTypeLeftMouseUp) {
+                g_dragging = nil;
+                _mouseDownView = nil;
+                return;
+            }
+            NSPoint s = NSMakePoint(p.x + _frame.origin.x, p.y + _frame.origin.y);
+            [self setFrameOrigin:NSMakePoint(round(g_drag_origin.x + s.x - g_drag_from.x), round(g_drag_origin.y + s.y - g_drag_from.y))];
+            return;
+        }
         switch (t) {
         case NSEventTypeLeftMouseDown: case NSEventTypeRightMouseDown: case NSEventTypeOtherMouseDown: {
-            NSView *v = [self hk_viewAt:p];
+            NSView *hit = [_contentView hitTest:p];
+            if (!hit && t == NSEventTypeLeftMouseDown && _level == 0 && !_parentWindow && !_fixed) {
+                /* A draggable background: the window comes forward and moves with the pointer. */
+                if (g_key != self && [self canBecomeKeyWindow]) [self makeKeyAndOrderFront:nil];
+                if (getenv("HK_LOG_EVENTS")) hk_log("mouse down at %.0f,%.0f on a draggable background: moving %s", p.x, p.y, object_getClassName(self));
+                [self performWindowDragWithEvent:event];
+                break;
+            }
+            NSView *v = hit ?: _contentView;
             if (getenv("HK_LOG_EVENTS"))
                 hk_log("mouse down (type %lu, %ld clicks) at %.0f,%.0f in %s to %s", (unsigned long)t, (long)event.clickCount, p.x, p.y,
                        object_getClassName(self), object_getClassName(v));
@@ -1080,7 +1107,15 @@ static BOOL is_mouse(NSEventType t) {
 - (BOOL)inLiveResize { return NO; }
 - (BOOL)isSheet { return NO; }
 - (BOOL)isRestorable { return NO; }
-- (BOOL)isMovable { return YES; }
+- (BOOL)isMovable { return !_fixed; }
+- (void)setMovable:(BOOL)movable { _fixed = !movable; }
+- (void)performWindowDragWithEvent:(NSEvent *)event {
+    if (_fixed) return;
+    NSPoint p = event.locationInWindow;
+    g_dragging = self;
+    g_drag_from = NSMakePoint(p.x + _frame.origin.x, p.y + _frame.origin.y);
+    g_drag_origin = _frame.origin;
+}
 - (BOOL)isExcludedFromWindowsMenu { return YES; }
 - (BOOL)hasKeyAppearance { return g_key == self; }
 - (BOOL)hasMainAppearance { return g_main == self; }
@@ -1691,7 +1726,21 @@ void hk_post_key(NSWindow *window, NSEventType type, unsigned short keycode, NSS
 + (NSScreen *)deepestScreen { return [self mainScreen]; }
 + (BOOL)screensHaveSeparateSpaces { return NO; }
 - (NSRect)frame { return (NSRect){NSZeroPoint, hk_presenter()->screen_size}; }
-- (NSRect)visibleFrame { return self.frame; }
+/* The whole screen, less the edges a desktop keeps for itself (Henge X's: its menu bar at the top, its Dock at the
+   bottom), given as "top,bottom" points in HENGE_VISIBLE_INSETS. */
+- (NSRect)visibleFrame {
+    NSRect f = self.frame;
+    static double top = -1, bottom = 0;
+    if (top < 0) {
+        top = 0;
+        const char *e = getenv("HENGE_VISIBLE_INSETS");
+        if (e && sscanf(e, "%lf,%lf", &top, &bottom) != 2) top = bottom = 0;
+        if (top < 0 || bottom < 0 || top + bottom >= f.size.height) top = bottom = 0;
+    }
+    f.origin.y += bottom;
+    f.size.height -= top + bottom;
+    return f;
+}
 - (CGFloat)backingScaleFactor { return hk_presenter()->scale; }
 - (NSDictionary *)deviceDescription {
     NSSize size = self.frame.size, dpi = NSMakeSize(72 * self.backingScaleFactor, 72 * self.backingScaleFactor);

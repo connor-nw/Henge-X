@@ -1,3 +1,4 @@
+import GameController
 import SwiftUI
 import UIKit
 
@@ -58,8 +59,8 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         padScroll.minimumNumberOfTouches = 2
         padScroll.maximumNumberOfTouches = 2
         let padHold = UILongPressGestureRecognizer(target: self, action: #selector(padHeld(_:)))
-        padHold.minimumPressDuration = 0.3
-        padHold.allowableMovement = 10
+        padHold.minimumPressDuration = 0.2
+        padHold.allowableMovement = 16
         padMove.delegate = self
         padHold.delegate = self
         padGestures = [padMove, padTap, padRight, padScroll, padHold]
@@ -126,9 +127,14 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         arrow.position = layer.convert(cursor, from: stage)
-        if let external = MacScreenHub.shared.external {
+        if let desk = MacScreenHub.shared.bureau {
+            arrow.isHidden = true  // the desktop on the external display draws the pointer (Bureau.swift)
+            desk.pointer(at: cursor)
+        } else if let external = MacScreenHub.shared.external {
             arrow.isHidden = true
-            external.showCursor(cursor)
+            if MacScreenHub.shared.processDrawsCursor { external.hideCursor() } else { external.showCursor(cursor) }
+        } else if MacScreenHub.shared.processDrawsCursor {
+            arrow.isHidden = true  // the app draws it where its window is (World of Warcraft on an external display)
         }
         CATransaction.commit()
     }
@@ -147,7 +153,7 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     }
 
     private func pointerEvent(_ type: Int32, clicks: Int32 = 1, flags: UInt = 0) {
-        henge_tl_app_mouse(type, cursor.x, cursor.y, clicks, flags)
+        MacAppInput.mouse(type, cursor.x, cursor.y, clicks, flags)
     }
 
     // MARK: trackpad mode
@@ -163,13 +169,26 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         return CGPoint(x: d.x * s, y: -d.y * s) // the Mac's y runs up
     }
 
+    /// A finger put down again just after a tap and moved drags (the button held), as tap-and-drag on a Mac's
+    /// trackpad: holding still first (padHeld) was hard to get right (2026-12-15, a window by its title bar).
+    private var tapDrag = false
     @objc private func padMoved(_ g: UIPanGestureRecognizer) {
-        guard !dragging, g.state == .changed else { return }
+        if g.state == .began, !dragging, Date().timeIntervalSince(lastTap) < 0.45 {
+            tapDrag = true
+            lastTap = .distantPast
+            pointerEvent(1)
+        }
+        if g.state == .ended || g.state == .cancelled || g.state == .failed {
+            if tapDrag { pointerEvent(2) }
+            tapDrag = false
+            return
+        }
+        guard !dragging, g.state == .changed || g.state == .began else { return }
         let t = g.translation(in: self)
         g.setTranslation(.zero, in: self)
         let d = pointerDelta(t)
         moveCursor(to: CGPoint(x: cursor.x + d.x, y: cursor.y + d.y))
-        pointerEvent(5, clicks: 0)
+        pointerEvent(tapDrag ? 6 : 5, clicks: 0)
     }
 
     @objc private func padTapped(_ g: UITapGestureRecognizer) {
@@ -192,7 +211,7 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         let phase: Int32 = g.state == .began ? 1 : (g.state == .ended || g.state == .cancelled) ? 8 : 4
         if g.state == .began { lastPadScroll = .zero }
         let s = max(shown, 0.01)
-        henge_tl_app_scroll(cursor.x, cursor.y, (t.x - lastPadScroll.x) / s, (t.y - lastPadScroll.y) / s, phase)
+        MacAppInput.scroll(cursor.x, cursor.y, (t.x - lastPadScroll.x) / s, (t.y - lastPadScroll.y) / s, phase)
         lastPadScroll = t
     }
 
@@ -215,8 +234,28 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         }
     }
 
+    /// Every 5 s while there was input: what went to the app, in which mode, and where the pointer is. A pointer that
+    /// stops while scrolling and typing still work shows here as moves at 0 (and says whether a drag was left held).
+    private var inputReport: Timer?
+    private func reportInput() {
+        let m = MacAppInput.self
+        guard m.moves + m.presses + m.scrolls + m.keys > 0 else { return }
+        HengeLog.log("macapps", "input (\(trackpad ? "trackpad" : "touch") mode\(MacScreenHub.shared.process != nil ? ", own process" : "")): "
+                     + "\(m.moves) pointer moves, \(m.presses) presses, \(m.scrolls) scroll steps, \(m.keys) keys; "
+                     + "pointer at \(Int(cursor.x)),\(Int(cursor.y))\(dragging ? ", a drag held" : "")")
+        m.moves = 0; m.presses = 0; m.scrolls = 0; m.keys = 0
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        inputReport?.invalidate()
+        inputReport = nil
+        if window != nil {
+            inputReport = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.reportInput() }
+            }
+        }
+        watchMice(window != nil)
         // The screen takes the keyboard from the start (a hardware keyboard types into the app at once); the on-screen
         // one comes only with the keyboard button.
         if window != nil { DispatchQueue.main.async { _ = self.becomeFirstResponder() } }
@@ -257,6 +296,7 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     /// moves the zoomed screen).
     private var pinchAnchor = CGPoint.zero
     @objc private func pinched(_ g: UIPinchGestureRecognizer) {
+        guard MacScreenHub.shared.bureau == nil else { return } // the desk under this view does not zoom
         let c = g.location(in: self)
         switch g.state {
         case .began:
@@ -298,10 +338,34 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         CATransaction.setDisableActions(true)
         holders.forEach { $0.removeFromSuperlayer() }
         holders.removeAll()
+        // The desktop (Bureau.swift) shows the apps itself: this view is only its trackpad and keyboard, clear (on the
+        // phone, the desk is drawn under it, at the same place).
+        if MacScreenHub.shared.bureau != nil {
+            backgroundColor = .clear
+            stage.isHidden = true
+            CATransaction.commit()
+            return
+        }
         // The windows go on the external display while there is one (the phone is then the trackpad).
         let external = MacScreenHub.shared.external
         external?.screen = screen
         let target = external?.stage ?? stage
+        // An app in a process of its own places its windows there, on a screen of its own (flipped as this stage is):
+        // shown whole here, in a layer that undoes the stage's flip so that the process's screen turns it as here.
+        if let process = MacScreenHub.shared.process {
+            if process.contextID != 0, let host = MacProcessDisplay.host(process.contextID) {
+                let box = CALayer()
+                box.anchorPoint = .zero
+                box.frame = CGRect(origin: .zero, size: screen)
+                box.isGeometryFlipped = true
+                host.frame = box.bounds
+                box.addSublayer(host)
+                target.addSublayer(box)
+                holders.append(box)
+            }
+            CATransaction.commit()
+            return
+        }
         let count = Int(henge_tl_app_window_count())
         for i in 0..<count {
             guard let raw = henge_tl_app_window_layer(Int32(i)) else { continue }
@@ -325,7 +389,7 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
 
     private func mouse(_ type: Int32, _ p: CGPoint, clicks: Int32 = 1, flags: UInt = 0) {
         moveCursor(to: mac(p))
-        henge_tl_app_mouse(type, cursor.x, cursor.y, clicks, flags)
+        MacAppInput.mouse(type, cursor.x, cursor.y, clicks, flags)
     }
 
     @objc private func tapped(_ g: UITapGestureRecognizer) {
@@ -385,12 +449,32 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     }
 
     private var lastScroll = CGPoint.zero
+    /// On the desktop, one finger put on a title bar (touch mode) moves the window instead of scrolling.
+    private var handleDrag = false
     @objc private func scrolled(_ g: UIPanGestureRecognizer) {
+        if g.state == .began, touchGestures.contains(g), let desk = MacScreenHub.shared.bureau {
+            let t = g.translation(in: self), at = g.location(in: self)
+            let start = CGPoint(x: at.x - t.x, y: at.y - t.y)
+            if desk.isHandle(at: mac(start)) {
+                handleDrag = true
+                mouse(5, start, clicks: 0)
+                mouse(1, start)
+            }
+        }
+        if handleDrag {
+            switch g.state {
+            case .began, .changed: mouse(6, g.location(in: self))
+            default:
+                mouse(2, g.location(in: self))
+                handleDrag = false
+            }
+            return
+        }
         let t = g.translation(in: self), p = mac(g.location(in: self))
         let phase: Int32 = g.state == .began ? 1 : (g.state == .ended || g.state == .cancelled) ? 8 : 4
         if g.state == .began { lastScroll = .zero }
         let s = max(shown, 0.01)
-        henge_tl_app_scroll(p.x, p.y, (t.x - lastScroll.x) / s, (t.y - lastScroll.y) / s, phase)
+        MacAppInput.scroll(p.x, p.y, (t.x - lastScroll.x) / s, (t.y - lastScroll.y) / s, phase)
         lastScroll = t
     }
 
@@ -402,6 +486,7 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     }
 
     @objc private func hovered(_ g: UIHoverGestureRecognizer) {
+        guard !mouseDrives else { return }
         if g.state == .began || g.state == .changed {
             mouse(5, g.location(in: self), clicks: 0)
             arrow.isHidden = true // a mouse or trackpad shows its own pointer
@@ -409,6 +494,7 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     }
 
     @objc private func dragged(_ g: UIPanGestureRecognizer) {
+        guard !mouseDrives else { return }
         let p = g.location(in: self)
         switch g.state {
         case .began: mouse(1, p)
@@ -419,9 +505,106 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     }
 
     @objc private func rightClicked(_ g: UITapGestureRecognizer) {
+        guard !mouseDrives else { return }
         let p = g.location(in: self)
         mouse(3, p)
         mouse(4, p)
+    }
+
+    // MARK: a mouse at the desk
+
+    /// On an external display (the desk: the app's windows there, or World of Warcraft there), a mouse on the phone
+    /// (Bluetooth, or USB through the display) drives the Mac's pointer as on a Mac: its movement as GameController
+    /// reports it (GCMouse), not where iOS's AssistiveTouch pointer is on the phone, which knows nothing of the display.
+    /// Its raw movement goes to the app too (World of Warcraft turns the camera with it while it holds the pointer).
+    private var mice: [GCMouse] = []
+    private var mouseObservers: [NSObjectProtocol] = []
+    private var heldButtons = 0
+    /// A GCMouse is driving the pointer: iOS's own pointer events (AssistiveTouch's) are left out.
+    private var mouseDrives: Bool { !mice.isEmpty && atDesk }
+    private var atDesk: Bool {
+        MacScreenHub.shared.bureau != nil || MacScreenHub.shared.external != nil || MacScreenHub.shared.processDrawsCursor
+    }
+
+    private func watchMice(_ on: Bool) {
+        mouseObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        mouseObservers = []
+        mice.forEach { forget($0) }
+        mice = []
+        guard on else { return }
+        GCMouse.mice().forEach { take($0) }
+        mouseObservers.append(NotificationCenter.default.addObserver(forName: .GCMouseDidConnect, object: nil, queue: .main) { [weak self] n in
+            MainActor.assumeIsolated { if let m = n.object as? GCMouse { self?.take(m) } }
+        })
+        mouseObservers.append(NotificationCenter.default.addObserver(forName: .GCMouseDidDisconnect, object: nil, queue: .main) { [weak self] n in
+            MainActor.assumeIsolated {
+                guard let self, let m = n.object as? GCMouse else { return }
+                self.forget(m)
+                self.mice.removeAll { $0 === m }
+                HengeLog.log("macapps", "mouse gone: \(m.vendorName ?? "?")")
+            }
+        })
+    }
+
+    private func take(_ m: GCMouse) {
+        guard !mice.contains(where: { $0 === m }), let input = m.mouseInput else { return }
+        mice.append(m)
+        HengeLog.log("macapps", "mouse: \(m.vendorName ?? "?") drives the pointer at the desk")
+        input.mouseMovedHandler = { [weak self] _, dx, dy in
+            MainActor.assumeIsolated { self?.mouseMoved(Double(dx), Double(dy)) }
+        }
+        let buttons: [(GCControllerButtonInput?, Int)] = [(input.leftButton, 0), (input.rightButton, 1), (input.middleButton, 2)]
+        for (button, index) in buttons {
+            button?.pressedChangedHandler = { [weak self] _, _, pressed in
+                MainActor.assumeIsolated { self?.mouseButton(index, pressed) }
+            }
+        }
+        input.scroll.valueChangedHandler = { [weak self] _, x, y in
+            MainActor.assumeIsolated { self?.mouseWheel(Double(x), Double(y)) }
+        }
+    }
+
+    private func forget(_ m: GCMouse) {
+        guard let input = m.mouseInput else { return }
+        input.mouseMovedHandler = nil
+        input.leftButton.pressedChangedHandler = nil
+        input.rightButton?.pressedChangedHandler = nil
+        input.middleButton?.pressedChangedHandler = nil
+        input.scroll.valueChangedHandler = nil
+    }
+
+    private func mouseMoved(_ dx: Double, _ dy: Double) {
+        guard atDesk else { return }
+        moveCursor(to: CGPoint(x: cursor.x + dx, y: cursor.y + dy)) // GameController's y runs up, as the Mac's
+        pointerEvent(heldButtons & 1 != 0 ? 6 : heldButtons & 2 != 0 ? 7 : 5, clicks: 0)
+        MacAppInput.raw(dx, dy)
+    }
+
+    /// A mouse's clicks counted as AppKit counts them (a second press soon after, near the first, is a double click):
+    /// GameController reports presses only.
+    private var lastPress = Date.distantPast
+    private var lastPressAt = CGPoint.zero
+    private var pressCount: Int32 = 1
+
+    private func mouseButton(_ index: Int, _ down: Bool) {
+        guard atDesk else { return }
+        if down { heldButtons |= 1 << index } else { heldButtons &= ~(1 << index) }
+        if down {
+            let again = Date().timeIntervalSince(lastPress) < 0.4 && hypot(cursor.x - lastPressAt.x, cursor.y - lastPressAt.y) < 6
+            pressCount = again ? min(pressCount + 1, 3) : 1
+            lastPress = Date()
+            lastPressAt = cursor
+        }
+        switch index {
+        case 0: pointerEvent(down ? 1 : 2, clicks: pressCount)
+        case 1: pointerEvent(down ? 3 : 4, clicks: pressCount)
+        default: pointerEvent(down ? 25 : 26, clicks: pressCount)
+        }
+    }
+
+    private func mouseWheel(_ x: Double, _ y: Double) {
+        guard atDesk, x != 0 || y != 0 else { return }
+        MacAppInput.scroll(cursor.x, cursor.y, x * 10, y * 10, 0)
     }
 
     // MARK: the keyboard
@@ -451,10 +634,8 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     }
 
     private func key(_ code: UInt16, _ chars: String, flags: UInt = 0) {
-        chars.withCString { c in
-            henge_tl_app_key(1, code, c, flags)
-            henge_tl_app_key(0, code, c, flags)
-        }
+        MacAppInput.key(true, code, chars, flags)
+        MacAppInput.key(false, code, chars, flags)
     }
 
     /// A hardware keyboard: every key with its Mac key code, held as long as it is held, with its modifiers (Command
@@ -463,7 +644,7 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         var rest = Set<UIPress>()
         for p in presses {
             guard let k = p.key, let code = MacKeys.hid(k.keyCode) else { rest.insert(p); continue }
-            henge_tl_app_key(1, code.0, MacKeys.chars(k, code), MacKeys.flags(k.modifierFlags))
+            MacAppInput.key(true, code.0, MacKeys.chars(k, code), MacKeys.flags(k.modifierFlags))
         }
         if !rest.isEmpty { super.pressesBegan(rest, with: event) }
     }
@@ -472,7 +653,7 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         var rest = Set<UIPress>()
         for p in presses {
             guard let k = p.key, let code = MacKeys.hid(k.keyCode) else { rest.insert(p); continue }
-            henge_tl_app_key(0, code.0, MacKeys.chars(k, code), MacKeys.flags(k.modifierFlags))
+            MacAppInput.key(false, code.0, MacKeys.chars(k, code), MacKeys.flags(k.modifierFlags))
         }
         if !rest.isEmpty { super.pressesEnded(rest, with: event) }
     }
@@ -690,15 +871,71 @@ final class MacScreenHub {
     weak var view: MacScreenUIView?
     /// The external display's view, while a Mac app has one (MacExternalScreen.swift).
     weak var external: MacExternalUIView?
+    /// The app in its own process draws its own pointer (World of Warcraft, Slashplayed's): no arrow over it.
+    var processDrawsCursor = false
+    /// The app's own process, when it runs in one (MacProcess.swift): input goes there, and its screen is shown.
+    var process: MacProcess?
+    /// The desktop on the external display (Bureau.swift), while it is up: all input goes to it, and it passes each
+    /// event to the app it is for.
+    var bureau: BureauHub?
+}
+
+/// The screen's input, to the app: inside Henge X, or in its own process (as lines, MacProcess.swift).
+@MainActor
+enum MacAppInput {
+    /// What went to the app since the last report (MacScreenUIView logs one every 5 s while there is input).
+    static var moves = 0, presses = 0, scrolls = 0, keys = 0
+
+    static func mouse(_ type: Int32, _ x: Double, _ y: Double, _ clicks: Int32, _ flags: UInt) {
+        if type == 5 || type == 6 { moves += 1 } else if type == 1 || type == 3 { presses += 1 }
+        if let desk = MacScreenHub.shared.bureau { desk.mouse(type, x, y, clicks, flags); return }
+        if let p = MacScreenHub.shared.process { p.send("mouse \(type) \(x) \(y) \(clicks) \(flags)") }
+        else { henge_tl_app_mouse(type, x, y, clicks, flags) }
+    }
+
+    /// A mouse's raw movement (GameController's, y up), for an app in its own process that reads it (World of
+    /// Warcraft, Slashplayed's mouselook).
+    static func raw(_ dx: Double, _ dy: Double) {
+        if let desk = MacScreenHub.shared.bureau { desk.raw(dx, dy); return }
+        MacScreenHub.shared.process?.send("raw \(dx) \(dy)")
+    }
+
+    static func scroll(_ x: Double, _ y: Double, _ dx: Double, _ dy: Double, _ phase: Int32) {
+        scrolls += 1
+        if let desk = MacScreenHub.shared.bureau { desk.scroll(x, y, dx, dy, phase); return }
+        if let p = MacScreenHub.shared.process { p.send("scroll \(x) \(y) \(dx) \(dy) \(phase)") }
+        else { henge_tl_app_scroll(x, y, dx, dy, phase) }
+    }
+
+    static func key(_ down: Bool, _ code: UInt16, _ chars: String, _ flags: UInt) {
+        if down { keys += 1 }
+        if let desk = MacScreenHub.shared.bureau { desk.key(down, code, chars, flags); return }
+        if let p = MacScreenHub.shared.process {
+            let hex = chars.utf8.map { String(format: "%02x", $0) }.joined()
+            p.send("key \(down ? 1 : 0) \(code) \(flags) \(hex)")
+        } else {
+            chars.withCString { henge_tl_app_key(down ? 1 : 0, code, $0, flags) }
+        }
+    }
 }
 
 /// The full-screen place a windowed Mac app runs in: loads it, enters its main, shows its windows.
 struct MacAppScreen: View {
-    let app: MacApp
+    /// The Mac app, or nil for World of Warcraft (`wow`).
+    let app: MacApp?
+    /// In a process of its own (MacProcess.swift) rather than inside Henge X.
+    var separate = false
+    /// World of Warcraft, in its own process (WoWFiles.swift, HengeWoWProcess): its flavor, Slashplayed's name for
+    /// the game ("retail").
+    var wow: String? = nil
     @Environment(\.dismiss) private var dismiss
+    @State private var process: MacProcess?
     @State private var status = "Loading…"
     @State private var started = false
     @State private var trackpad = UserDefaults.standard.object(forKey: MacScreenUIView.trackpadKey) as? Bool ?? true
+    /// What the pointer button just switched to, said for a moment: in touch mode one finger scrolls and the pointer
+    /// only jumps where a tap lands, which reads as a pointer that stopped working (2026-12-14).
+    @State private var modeHint: String?
     private let screen = MacAppScreen.screenSize()
 
     /// The Mac's screen in points: the device's long side by short side, made a little larger than the device so
@@ -718,19 +955,40 @@ struct MacAppScreen: View {
                 Button {
                     trackpad.toggle()
                     MacScreenHub.shared.view?.trackpad = trackpad
+                    HengeLog.log("macapps", "pointer mode: \(trackpad ? "trackpad" : "touch")")
+                    let hint = trackpad ? "Trackpad: your finger moves the pointer, a tap clicks"
+                                        : "Touch: tap where to click, one finger scrolls"
+                    modeHint = hint
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { if modeHint == hint { modeHint = nil } }
                 } label: {
                     Image(systemName: trackpad ? "cursorarrow" : "hand.point.up.left")
                         .font(.system(size: 15, weight: .medium)).foregroundStyle(.white.opacity(0.9))
                         .frame(width: 38, height: 38).background(.black.opacity(0.45), in: Circle())
                 }
-                MacMenuButton().frame(width: 38, height: 38)
+                if !separate && wow == nil { MacMenuButton().frame(width: 38, height: 38) }
                 Button { MacScreenHub.shared.view?.toggleKeyboard() } label: {
                     Image(systemName: "keyboard").font(.system(size: 15, weight: .medium)).foregroundStyle(.white.opacity(0.9))
                         .frame(width: 38, height: 38).background(.black.opacity(0.45), in: Circle())
                 }
+                if separate || wow != nil {
+                    // Quits the app: its process ends.
+                    Button { stopProcess(); dismiss() } label: {
+                        Image(systemName: "xmark").font(.system(size: 15, weight: .medium)).foregroundStyle(.white.opacity(0.9))
+                            .frame(width: 38, height: 38).background(.black.opacity(0.45), in: Circle())
+                    }
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(14)
-            if !started || !status.isEmpty {
+            if let modeHint {
+                Text(modeHint).font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.9))
+                    .padding(.horizontal, 12).padding(.vertical, 8)
+                    .background(.black.opacity(0.55), in: Capsule())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom).padding(.bottom, 64)
+            }
+            if let process {
+                MacProcessPresence(process: process)
+                MacProcessStatus(process: process)
+            } else if !started || !status.isEmpty {
                 Text(status).font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.85))
                     .padding(.horizontal, 12).padding(.vertical, 8)
                     .background(.black.opacity(0.55), in: Capsule()).padding(16)
@@ -739,6 +997,14 @@ struct MacAppScreen: View {
         .statusBarHidden()
         .modifier(MacExternalScreenModifier())
         .task { await start() }
+        .onDisappear { stopProcess() }
+    }
+
+    private func stopProcess() {
+        guard separate || wow != nil else { return }
+        process?.stop()
+        MacScreenHub.shared.process = nil
+        MacScreenHub.shared.processDrawsCursor = false
     }
 
     private func start() async {
@@ -753,6 +1019,49 @@ struct MacAppScreen: View {
         }
         MacScreenHub.shared.view?.screen = size
         MacScreenHub.shared.external?.screen = size
+        if let wow {
+            // On an external display the game draws at 2x on half the display's pixels in points (3840x2160 pixels:
+            // 1920x1080 points), as on a Mac's Retina screen; its UI is sized as on a 1080p screen, sharp. It draws
+            // its own pointer, so Henge X's arrow stays hidden there.
+            if let display = MacScreenHub.shared.external?.window?.windowScene?.screen {
+                let px = display.currentMode?.size ?? display.nativeBounds.size
+                size = CGSize(width: (max(px.width, px.height) / 2).rounded(), height: (min(px.width, px.height) / 2).rounded())
+                scale = 2
+                MacScreenHub.shared.view?.screen = size
+                MacScreenHub.shared.external?.screen = size
+                HengeLog.log("wow", "on the external display: \(Int(size.width))x\(Int(size.height)) pt at 2x")
+            }
+            MacScreenHub.shared.processDrawsCursor = true
+            // The game's folder (what the Mac sent moved in), then its process, which shows the game's window.
+            let (home, hasClient) = await Task.detached(priority: .userInitiated) { WoWFiles.prepare() }.value
+            guard let home, hasClient else {
+                status = home == nil ? "Henge X has no shared folder for the game (no app group)."
+                                     : "World of Warcraft isn't in Henge X yet: copy it from the Mac first."
+                return
+            }
+            let p = MacProcess(appPath: nil, screen: size, scale: scale, extensionFile: "HengeWoWProcess.appex",
+                               extra: ["flavor": wow, "home": home.path])
+            p.onChange = { MacScreenHub.shared.view?.refresh() }
+            MacScreenHub.shared.process = p
+            process = p
+            HengeLog.log("wow", "opening World of Warcraft (\(wow)) in a process of its own, screen \(Int(size.width))x\(Int(size.height)) pt at \(scale)x")
+            p.start()
+            return
+        }
+        guard let app else { return }
+        if separate {
+            // Where the app's process can read the app (the app group's container), then the process, which shows the
+            // Mac's screen once it has one.
+            let url = app.url
+            let path = await Task.detached(priority: .userInitiated) { MacProcess.reachablePath(for: url) }.value
+            let p = MacProcess(appPath: path, screen: size, scale: scale)
+            p.onChange = { MacScreenHub.shared.view?.refresh() }
+            MacScreenHub.shared.process = p
+            process = p
+            HengeLog.log("macapps", "opening \(app.name) in a process of its own (\(path)), screen \(Int(size.width))x\(Int(size.height)) pt at \(scale)x")
+            p.start()
+            return
+        }
         henge_tl_app_set_screen(size.width, size.height, scale)
         henge_tl_app_on_change { MacScreenHub.shared.view?.refresh() }
         let path = app.url.path
@@ -772,5 +1081,17 @@ struct MacAppScreen: View {
         }
         try? await Task.sleep(nanoseconds: 4_000_000_000)
         status = ""
+    }
+}
+
+/// What the app's own process is doing, over its screen while it starts or when something went wrong.
+private struct MacProcessStatus: View {
+    @ObservedObject var process: MacProcess
+    var body: some View {
+        if !process.status.isEmpty {
+            Text(process.status).font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.85))
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .background(.black.opacity(0.55), in: Capsule()).padding(16)
+        }
     }
 }

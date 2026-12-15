@@ -52,6 +52,12 @@ void henge_tl_app_run_soon(void (*finished)(int));
 int henge_tl_app_window_count(void);
 void *henge_tl_app_window_layer(int index);
 int henge_tl_app_window_frame(int index, double *x, double *y, double *w, double *h);
+/* For a desktop that draws title bars (Henge X's, Bureau.swift): whether a window is one of the app's own windows
+   (level 0, no parent, not tiny: not a menu, a tooltip or a bubble), moving one to an origin (screen points), and
+   closing one as its close button does. Main thread. */
+int henge_tl_app_window_titled(int index);
+void henge_tl_app_window_set_origin(int index, double x, double y);
+void henge_tl_app_window_close(int index);
 double henge_tl_app_screen_height(void);
 /* Input in screen points, origin at the bottom left. type is AppKit's NSEventType (1 left down, 2 left up, 5 moved,
    6 left dragged, 3/4 right down/up); phase is NSEventPhase; flags AppKit's modifier flags. */

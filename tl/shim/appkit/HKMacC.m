@@ -789,8 +789,11 @@ static void hk_audio_session(void) {
         id session = c ? ((id(*)(id, SEL))objc_msgSend)(c, sel_registerName("sharedInstance")) : nil;
         if (!session) return;
         NSError *__autoreleasing e1 = nil, *__autoreleasing e2 = nil;
-        BOOL cat = ((BOOL(*)(id, SEL, NSString *, NSError **))objc_msgSend)(session, sel_registerName("setCategory:error:"),
-                                                                            @"AVAudioSessionCategoryPlayback", &e1);
+        /* Mixing with others (option 1): in a process of Henge X's own (an app extension, HengeMacProcess) a session
+           that does not mix may not be activated ("Session activation failed", Helium on Henge X's desktop with no
+           sound, 2026-12-14), and the WoW process's session, which mixes, plays. */
+        BOOL cat = ((BOOL(*)(id, SEL, NSString *, NSUInteger, NSError **))objc_msgSend)(
+            session, sel_registerName("setCategory:withOptions:error:"), @"AVAudioSessionCategoryPlayback", 1, &e1);
         BOOL act = ((BOOL(*)(id, SEL, BOOL, NSError **))objc_msgSend)(session, sel_registerName("setActive:error:"), YES, &e2);
         hk_log("audio: session for playback: category %s, active %s", cat ? "set" : e1.localizedDescription.UTF8String,
                act ? "yes" : e2.localizedDescription.UTF8String);
