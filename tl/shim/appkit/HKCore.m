@@ -622,6 +622,8 @@ static NSEventModifierFlags g_modifiers;
    window follows the pointer until the button comes up. The start: the pointer and the window's origin on the screen. */
 static __unsafe_unretained NSWindow *g_dragging;
 static NSPoint g_drag_from, g_drag_origin;
+/* hk_window_set_frame_free: the frame as given, not kept inside the visible frame. */
+static BOOL g_frame_free;
 
 static NSArray<NSString *> *window_notifications(void) {
     return @[ @"NSWindowDidResizeNotification", @"NSWindowDidMoveNotification", @"NSWindowWillMoveNotification",
@@ -783,7 +785,7 @@ static SEL delegate_selector(NSString *note, NSString *prefix) {
 - (NSRect)contentLayoutRect { return (NSRect){NSZeroPoint, _frame.size}; }
 /* Normal windows stay on the screen (AppKit keeps a title bar reachable; here the screen is all there is to see). */
 - (NSRect)constrainFrameRect:(NSRect)frame toScreen:(NSScreen *)screen {
-    if (_level != 0 || _parentWindow) return frame;
+    if (_level != 0 || _parentWindow || g_frame_free) return frame;
     NSRect v = [NSScreen mainScreen].visibleFrame; /* the whole screen, unless a desktop keeps some of it */
     if (frame.size.width >= v.size.width) frame.origin.x = v.origin.x;
     else frame.origin.x = MIN(MAX(frame.origin.x, NSMinX(v)), NSMaxX(v) - frame.size.width);
@@ -1139,6 +1141,12 @@ static BOOL is_mouse(NSEventType t) {
     return [NSString stringWithFormat:@"<%@ %p #%ld %@>", NSStringFromClass([self class]), self, (long)_number, NSStringFromRect(_frame)];
 }
 @end
+
+void hk_window_set_frame_free(NSWindow *window, NSRect frame) {
+    g_frame_free = YES;
+    [window setFrame:frame display:YES];
+    g_frame_free = NO;
+}
 
 NSArray<NSWindow *> *hk_visible_windows(void) {
     NSMutableArray *out = [NSMutableArray array];

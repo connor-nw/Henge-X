@@ -202,6 +202,11 @@ static void handle(NSArray<NSString *> *f) {
     } else if ([cmd isEqualToString:@"snapshot"] && f.count >= 2) {
         NSString *path = [[f subarrayWithRange:NSMakeRange(1, f.count - 1)] componentsJoinedByString:@" "];
         hpl_on_main(^{ snapshot_to(path); });
+    } else if ([cmd isEqualToString:@"winframe"] && f.count >= 7) {
+        /* Resized by the desktop, or made full screen (the last field: past the visible frame). */
+        int i = f[1].intValue, free_frame = f[6].intValue;
+        double x = f[2].doubleValue, y = f[3].doubleValue, w = f[4].doubleValue, h = f[5].doubleValue;
+        hpl_on_main(^{ henge_tl_app_window_set_frame(i, x, y, w, h, free_frame); });
     } else if ([cmd isEqualToString:@"winclose"] && f.count >= 2) {
         int i = f[1].intValue;
         hpl_on_main(^{ henge_tl_app_window_close(i); });

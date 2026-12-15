@@ -58,6 +58,8 @@ int henge_tl_app_window_frame(int index, double *x, double *y, double *w, double
 int henge_tl_app_window_titled(int index);
 void henge_tl_app_window_set_origin(int index, double x, double y);
 void henge_tl_app_window_close(int index);
+/* A window's frame set by the desktop (resized; `free`: full screen, over the edges the app otherwise keeps clear of). */
+void henge_tl_app_window_set_frame(int index, double x, double y, double w, double h, int free_frame);
 double henge_tl_app_screen_height(void);
 /* Input in screen points, origin at the bottom left. type is AppKit's NSEventType (1 left down, 2 left up, 5 moved,
    6 left dragged, 3/4 right down/up); phase is NSEventPhase; flags AppKit's modifier flags. */

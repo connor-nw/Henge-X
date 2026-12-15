@@ -23,6 +23,9 @@ import UIKit
 ///                                     arrows), flags as AppKit's (1<<17 Shift, 1<<18 Control, 1<<19 Option, 1<<20 Command)
 ///   POST /open?name=                  a Dock item (Files, Downloads, an app), as a click on it
 ///   POST /quit?name=                  an open app, as a right click on its Dock icon
+///
+/// A window's title bar has three buttons from its left (close, minimize, full screen), 20 points apart on Henge X's
+/// windows and 19 on the bars over Mac apps' windows; its edges and bottom corners resize it.
 @MainActor
 final class BureauRemote {
     static let shared = BureauRemote()
@@ -266,7 +269,8 @@ final class BureauRemote {
         func box(_ r: CGRect) -> [Int] { [Int(r.minX), Int(h - r.maxY), Int(r.width), Int(r.height)] }
         var apps: [[String: Any]] = []
         for e in hub.entries {
-            var a: [String: Any] = ["name": e.name, "front": e === hub.focused]
+            var a: [String: Any] = ["name": e.name, "front": e === hub.focused, "minimized": e.minimized,
+                                    "full screen": e.isFull || e.macFull != nil]
             switch e.kind {
             case .mac:
                 a["kind"] = "mac app"

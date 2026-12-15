@@ -472,6 +472,8 @@ void hk_post_key(NSWindow *window, NSEventType type, unsigned short keycode, NSS
 
 /* The application's windows that are on screen, back to front. */
 NSArray<NSWindow *> *hk_visible_windows(void);
+/* A window given a frame past the screen's visible frame (a desktop's full screen: over its menu bar and Dock). */
+void hk_window_set_frame_free(NSWindow *window, NSRect frame);
 
 /* ---- binding: what Henge's AppKit answers for a symbol a program imports from AppKit (and the Mac-only C
    libraries handled here: Carbon, ApplicationServices, CoreVideo's display link, CoreGraphics's displays) ---- */

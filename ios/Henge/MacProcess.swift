@@ -193,6 +193,15 @@ final class MacProcess: ObservableObject {
         send("winorigin \(index) \(origin.x) \(origin.y)")
     }
 
+    /// A window given a new frame by Henge X (resized, or full screen: `free`, past the edges the app otherwise keeps
+    /// clear of), shown there at once; `send` false only keeps it here (while a resize goes on, a few sizes a second).
+    func setWindowFrame(_ index: Int, _ frame: CGRect, free: Bool, send now: Bool) {
+        guard index >= 0, index < windows.count else { return }
+        windows[index].frame = frame
+        guard now else { return }
+        send("winframe \(index) \(frame.minX) \(frame.minY) \(frame.width) \(frame.height) \(free ? 1 : 0)")
+    }
+
     /// One line of input to the process (see the type's description).
     func send(_ line: String) {
         let fd = control

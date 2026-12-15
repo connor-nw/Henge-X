@@ -370,6 +370,14 @@ void henge_tl_app_window_set_origin(int index, double x, double y) {
     if (index >= 0 && index < (int)ws.count) [ws[index] setFrameOrigin:NSMakePoint(round(x), round(y))];
 }
 
+void henge_tl_app_window_set_frame(int index, double x, double y, double w, double h, int free_frame) {
+    NSArray<NSWindow *> *ws = shown();
+    if (index < 0 || index >= (int)ws.count || w < 1 || h < 1) return;
+    NSRect f = NSMakeRect(round(x), round(y), round(w), round(h));
+    if (free_frame) hk_window_set_frame_free(ws[index], f);
+    else [ws[index] setFrame:f display:YES];
+}
+
 void henge_tl_app_window_close(int index) {
     NSArray<NSWindow *> *ws = shown();
     if (index >= 0 && index < (int)ws.count) [ws[index] performClose:nil];

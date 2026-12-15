@@ -32,6 +32,13 @@ final class BureauEntry {
     /// The game's own screen in its points (World of Warcraft draws at 2x: half the window's pixels).
     var gameSize = CGSize.zero
     var view: UIView?
+    /// Minimized (the yellow button): hidden until its Dock icon is clicked.
+    var minimized = false
+    /// Full screen (the green button) for a window Henge X draws: its frame before, to go back to.
+    var savedFrame: CGRect?
+    /// Full screen for one of a Mac app's windows: which, and its frame before.
+    var macFull: (index: Int, saved: CGRect)?
+    var isFull: Bool { savedFrame != nil }
 
     init(_ kind: Kind, key: String, name: String) {
         self.kind = kind
@@ -39,14 +46,14 @@ final class BureauEntry {
         self.name = name
     }
 
-    /// Below the title bar.
+    /// Below the title bar (full screen: all of it; the title bar comes over it when the pointer goes to the top).
     var content: CGRect {
-        CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height - BureauHub.titleHeight)
+        isFull ? frame : CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height - BureauHub.titleHeight)
     }
     var titleBar: CGRect {
         CGRect(x: frame.minX, y: frame.maxY - BureauHub.titleHeight, width: frame.width, height: BureauHub.titleHeight)
     }
-    var closeButton: CGRect { CGRect(x: frame.minX + 6, y: frame.maxY - 23, width: 18, height: 18) }
+    var closeButton: CGRect { BureauHub.light(0, in: titleBar, spacing: 20) }
     var backButton: CGRect { CGRect(x: frame.minX + 66, y: frame.maxY - 24, width: 24, height: 20) }
 }
 
@@ -94,6 +101,41 @@ final class BureauHub {
     private var moving: (entry: BureauEntry, from: CGPoint, origin: CGPoint)?
     /// A Mac app's window being moved by the title bar the desk draws over it (its index in the process's windows).
     private var movingMac: (entry: BureauEntry, index: Int, from: CGPoint, origin: CGPoint)?
+    /// A window being resized by its edges: Henge X's (index nil) or a Mac app's.
+    private var resizing: (entry: BureauEntry, index: Int?, edges: Edges, from: CGPoint, start: CGRect, sent: Date)?
+    /// In full screen, the window whose title bar shows over it (the pointer at the top), and whether the Dock shows
+    /// (the pointer at the bottom).
+    private(set) var revealed: BureauEntry?
+    private(set) var dockShown = false
+
+    struct Edges: OptionSet {
+        let rawValue: Int
+        static let left = Edges(rawValue: 1), right = Edges(rawValue: 2), bottom = Edges(rawValue: 4)
+    }
+
+    /// What is at a point of a window: its content, its title bar and buttons (0 close, 1 minimize, 2 full screen),
+    /// Files' back button, or an edge it is resized by.
+    enum Part {
+        case content, titleBar, light(Int), back, resize(Edges)
+    }
+
+    struct Hit {
+        let entry: BureauEntry
+        /// The Mac app's window (its index in the process's windows); nil for a window Henge X draws.
+        let index: Int?
+        let part: Part
+    }
+
+    /// The front app is full screen: the menu bar and the Dock hide (they come back at the top and bottom edges).
+    var chromeHidden: Bool {
+        guard let f = focused, !f.minimized else { return false }
+        return f.isFull || f.macFull != nil
+    }
+
+    /// A title bar's button, from its left: 0 close, 1 minimize, 2 full screen.
+    static func light(_ i: Int, in bar: CGRect, spacing: CGFloat) -> CGRect {
+        CGRect(x: bar.minX + 4 + CGFloat(i) * spacing, y: bar.midY - 10, width: spacing, height: 20)
+    }
     private var dockPressed: Int?
     private var wheel: CGFloat = 0
 
@@ -233,6 +275,20 @@ final class BureauHub {
 
     func pointer(at p: CGPoint) {
         cursor = p
+        // Full screen: the title bar comes when the pointer reaches the top, the Dock when it reaches the bottom.
+        if chromeHidden, let f = focused {
+            let bar = p.y >= size.height - 4 || (revealed === f && p.y >= size.height - Self.titleHeight - 8)
+            let dockNow = p.y <= 3 || (dockShown && dockLayout().frame.insetBy(dx: -12, dy: -12).contains(p))
+            if bar != (revealed === f) || dockNow != dockShown {
+                revealed = bar ? f : nil
+                dockShown = dockNow
+                view?.chromeChanged()
+            }
+        } else if revealed != nil || dockShown {
+            revealed = nil
+            dockShown = false
+            view?.chromeChanged()
+        }
         view?.placeCursor()
     }
 
@@ -246,38 +302,54 @@ final class BureauHub {
         }
     }
 
+    private var dockVisible: Bool { !chromeHidden || dockShown }
+
     private func press(_ type: Int32, _ p: CGPoint, _ clicks: Int32, _ flags: UInt) {
         let at = "\(Int(p.x)),\(Int(p.y))", button = type == 1 ? "press" : type == 3 ? "right press" : "other press"
-        if let i = dockIndex(at: p) {
+        if dockVisible, let i = dockIndex(at: p) {
             Self.log("\(button) at \(at): the Dock's \(dock[i].name)")
             if type == 1 { dockPressed = i } else if type == 3 { quit(dockItem: i) }
             return
         }
-        if p.y >= size.height - Self.menuHeight { Self.log("\(button) at \(at): the menu bar"); return }
-        guard let e = entry(at: p) else { Self.log("\(button) at \(at): the desk"); return }
+        if !chromeHidden && p.y >= size.height - Self.menuHeight { Self.log("\(button) at \(at): the menu bar"); return }
+        guard let h = hit(at: p) else { Self.log("\(button) at \(at): the desk"); return }
+        let e = h.entry
         if focused !== e { focus(e) }
-        if e.kind == .mac, let i = macBarIndex(e, at: p), let w = e.process?.windows[i] {
-            Self.log("\(button) at \(at): \(e.name)'s title bar")
+        switch h.part {
+        case .light(let n):
+            Self.log("\(button) at \(at): \(e.name)'s \(["close", "minimize", "full screen"][n]) button")
             guard type == 1 else { return }
-            let bar = macBar(for: w.frame)
-            if CGRect(x: bar.minX + 4, y: bar.minY + 2, width: 20, height: 20).contains(p) {
-                e.process?.send("winclose \(i)")
-                return
+            switch n {
+            case 0:
+                if let i = h.index {
+                    if e.macFull?.index == i { e.macFull = nil; view?.chromeChanged() }
+                    e.process?.send("winclose \(i)")
+                } else {
+                    close(e)
+                }
+            case 1: minimize(e)
+            default: toggleFullScreen(e, index: h.index)
             }
-            movingMac = (e, i, p, w.frame.origin)
-            return
-        }
-        if e.kind != .mac && e.titleBar.contains(p) {
+        case .back:
+            if type == 1 { files.up() }
+        case .titleBar:
             Self.log("\(button) at \(at): \(e.name)'s title bar")
+            guard type == 1, !e.isFull, e.macFull?.index != h.index || h.index == nil else { return }
+            if let i = h.index, let w = e.process?.windows[safe: i] {
+                movingMac = (e, i, p, w.frame.origin)
+            } else {
+                moving = (e, p, e.frame.origin)
+            }
+        case .resize(let edges):
+            Self.log("\(button) at \(at): \(e.name)'s edge")
             guard type == 1 else { return }
-            if e.closeButton.contains(p) { close(e); return }
-            if e.kind == .files && e.backButton.contains(p) { files.up(); return }
-            moving = (e, p, e.frame.origin)
-            return
+            let start = h.index.flatMap { e.process?.windows[safe: $0]?.frame } ?? e.frame
+            resizing = (e, h.index, edges, p, start, .distantPast)
+        case .content:
+            Self.log("\(button) at \(at): \(e.name)")
+            captured = e
+            deliver(e, type, p, clicks, flags)
         }
-        Self.log("\(button) at \(at): \(e.name)")
-        captured = e
-        deliver(e, type, p, clicks, flags)
     }
 
     private func release(_ type: Int32, _ p: CGPoint, _ clicks: Int32, _ flags: UInt) {
@@ -294,6 +366,17 @@ final class BureauHub {
         if let m = movingMac {
             movingMac = nil
             Self.log("\(m.entry.name)'s window \(m.index) moved by \(Int(p.x - m.from.x)),\(Int(p.y - m.from.y))")
+            return
+        }
+        if let r = resizing {
+            resizing = nil
+            if let i = r.index, let w = r.entry.process?.windows[safe: i] {
+                r.entry.process?.setWindowFrame(i, w.frame, free: false, send: true)
+            } else if r.entry.kind == .wow {
+                gameFitsWindow(r.entry)
+            }
+            let f = r.index.flatMap { r.entry.process?.windows[safe: $0]?.frame } ?? r.entry.frame
+            Self.log("\(r.entry.name)'s window resized to \(Int(f.width))x\(Int(f.height))")
             return
         }
         if let c = captured {
@@ -322,18 +405,48 @@ final class BureauHub {
             view?.update(m.entry)
             return
         }
+        if let r = resizing {
+            let dx = p.x - r.from.x, dy = p.y - r.from.y
+            var f = r.start
+            let minW: CGFloat = 320, minH: CGFloat = r.index == nil ? 220 : 200
+            if r.edges.contains(.right) { f.size.width = max(minW, r.start.width + dx) }
+            if r.edges.contains(.left) {
+                let w = max(minW, r.start.width - dx)
+                f.origin.x = r.start.maxX - w
+                f.size.width = w
+            }
+            if r.edges.contains(.bottom) {
+                let h = max(minH, r.start.height - dy)
+                f.origin.y = r.start.maxY - h
+                f.size.height = h
+            }
+            f = CGRect(x: f.minX.rounded(), y: f.minY.rounded(), width: f.width.rounded(), height: f.height.rounded())
+            if let i = r.index {
+                // The app relays itself out at each size: at most 20 sizes a second, the last one on release.
+                let now = Date()
+                let send = now.timeIntervalSince(r.sent) > 0.05
+                if send { resizing?.sent = now }
+                r.entry.process?.setWindowFrame(i, f, free: false, send: send)
+                view?.update(r.entry)
+            } else {
+                r.entry.frame = f
+                view?.layout(r.entry)
+            }
+            return
+        }
         if let c = captured {
             deliver(c, type, p, clicks, flags)
             return
         }
-        if let e = entry(at: p), e.kind != .files, !(e.kind == .wow && e.titleBar.contains(p)) {
-            deliver(e, 5, p, 0, flags)
+        if let h = hit(at: p), case .content = h.part, h.entry.kind != .files {
+            deliver(h.entry, 5, p, 0, flags)
         }
     }
 
     func scroll(_ x: Double, _ y: Double, _ dx: Double, _ dy: Double, _ phase: Int32) {
         let p = CGPoint(x: x, y: y)
-        guard let e = entry(at: p) else { return }
+        guard let h = hit(at: p), case .content = h.part else { return }
+        let e = h.entry
         switch e.kind {
         case .mac:
             e.process?.send("scroll \(p.x) \(p.y) \(dx) \(dy) \(phase)")
@@ -350,7 +463,12 @@ final class BureauHub {
     }
 
     func key(_ down: Bool, _ code: UInt16, _ chars: String, _ flags: UInt) {
-        guard let e = focused, e.kind != .files else { return }
+        // Control-Command-F: full screen on or off for the front window, as on a Mac.
+        if code == 3 && flags & (1 << 18) != 0 && flags & (1 << 20) != 0 {
+            if down, let e = focused, !e.minimized { toggleFullScreen(e, index: frontWindow(e)) }
+            return
+        }
+        guard let e = focused, e.kind != .files, !e.minimized else { return }
         let hex = chars.utf8.map { String(format: "%02x", $0) }.joined()
         e.process?.send("key \(down ? 1 : 0) \(code) \(flags) \(hex)")
     }
@@ -385,47 +503,155 @@ final class BureauHub {
     /// The title bar the desk draws over a Mac app's window.
     func macBar(for f: CGRect) -> CGRect { CGRect(x: f.minX, y: f.maxY, width: f.width, height: Self.macBar) }
 
-    /// Which of a Mac app's windows has its title bar at a point (the front-most).
-    private func macBarIndex(_ e: BureauEntry, at p: CGPoint) -> Int? {
-        guard let ws = e.process?.windows else { return nil }
-        for i in ws.indices.reversed() {
-            if ws[i].frame.contains(p) { return nil } // a window in front of the bar
-            if ws[i].titled && macBar(for: ws[i].frame).contains(p) { return i }
-        }
-        return nil
+    /// The title bar over a Mac app's full-screen window, when it shows (the top of the desk).
+    var fullBar: CGRect { CGRect(x: 0, y: size.height - Self.macBar, width: size.width, height: Self.macBar) }
+
+    /// The edges of a window a point is on: a band outside it, and a thin one inside (a scroll bar keeps its clicks).
+    private func edges(of f: CGRect, at p: CGPoint) -> Edges {
+        let out: CGFloat = 8, inside: CGFloat = 2
+        guard f.insetBy(dx: -out, dy: -out).contains(p), !f.insetBy(dx: inside, dy: inside).contains(p) else { return [] }
+        var e: Edges = []
+        if p.x <= f.minX + inside { e.insert(.left) }
+        if p.x >= f.maxX - inside { e.insert(.right) }
+        if p.y <= f.minY + inside { e.insert(.bottom) }
+        // The bottom corners are easier to catch.
+        if p.y <= f.minY + 14 && p.x >= f.maxX - 14 && !f.insetBy(dx: inside, dy: inside).contains(p) { e = [.right, .bottom] }
+        if p.y <= f.minY + 14 && p.x <= f.minX + 14 && !f.insetBy(dx: inside, dy: inside).contains(p) { e = [.left, .bottom] }
+        if p.y > f.maxY { e = [] } // above: the title bar's
+        return e
     }
 
-    /// A place a window is moved by (a title bar, not its buttons): one finger there moves it in touch mode.
-    func isHandle(at p: CGPoint) -> Bool {
-        guard let e = entry(at: p) else { return false }
-        if e.kind == .mac { return macBarIndex(e, at: p) != nil }
-        return e.titleBar.contains(p) && !e.closeButton.contains(p) && !(e.kind == .files && e.backButton.contains(p))
+    private func barPart(_ bar: CGRect, _ p: CGPoint, spacing: CGFloat, back: CGRect? = nil) -> Part {
+        for n in 0..<3 where Self.light(n, in: bar, spacing: spacing).contains(p) { return .light(n) }
+        if let back, back.contains(p) { return .back }
+        return .titleBar
     }
 
-    /// The front-most app with a window at a point.
-    func entry(at p: CGPoint) -> BureauEntry? {
-        for e in entries.reversed() {
+    /// What is at a point, in the front-most window there (minimized apps left out).
+    func hit(at p: CGPoint) -> Hit? {
+        for e in entries.reversed() where !e.minimized {
             switch e.kind {
-            case .mac:
-                if e.process?.windows.contains(where: {
-                    $0.frame.insetBy(dx: -4, dy: -4).contains(p) || ($0.titled && macBar(for: $0.frame).contains(p))
-                }) == true { return e }
             case .wow, .files:
-                if e.frame.contains(p) { return e }
+                let back = e.kind == .files ? e.backButton : nil
+                if e.isFull {
+                    if revealed === e, e.titleBar.contains(p) {
+                        return Hit(entry: e, index: nil, part: barPart(e.titleBar, p, spacing: 20, back: back))
+                    }
+                    if e.frame.contains(p) { return Hit(entry: e, index: nil, part: .content) }
+                    continue
+                }
+                if e.titleBar.contains(p) { return Hit(entry: e, index: nil, part: barPart(e.titleBar, p, spacing: 20, back: back)) }
+                let edge = edges(of: e.frame, at: p)
+                if !edge.isEmpty { return Hit(entry: e, index: nil, part: .resize(edge)) }
+                if e.frame.contains(p) { return Hit(entry: e, index: nil, part: .content) }
+            case .mac:
+                guard let ws = e.process?.windows else { continue }
+                for i in ws.indices.reversed() {
+                    let w = ws[i]
+                    if e.macFull?.index == i {
+                        if revealed === e, fullBar.contains(p) { return Hit(entry: e, index: i, part: barPart(fullBar, p, spacing: 19)) }
+                        if w.frame.contains(p) { return Hit(entry: e, index: i, part: .content) }
+                        continue
+                    }
+                    if w.titled {
+                        let bar = macBar(for: w.frame)
+                        if bar.contains(p) { return Hit(entry: e, index: i, part: barPart(bar, p, spacing: 19)) }
+                        let edge = edges(of: w.frame, at: p)
+                        if !edge.isEmpty { return Hit(entry: e, index: i, part: .resize(edge)) }
+                    }
+                    if w.frame.insetBy(dx: w.titled ? 0 : -4, dy: w.titled ? 0 : -4).contains(p) {
+                        return Hit(entry: e, index: i, part: .content)
+                    }
+                }
             }
         }
         return nil
     }
 
+    /// A place a window is moved or resized by (a title bar, not its buttons, or an edge): one finger there moves or
+    /// resizes it in touch mode.
+    func isHandle(at p: CGPoint) -> Bool {
+        guard let h = hit(at: p) else { return false }
+        switch h.part {
+        case .titleBar, .resize: return true
+        default: return false
+        }
+    }
+
+    /// The front-most app with a window at a point.
+    func entry(at p: CGPoint) -> BureauEntry? { hit(at: p)?.entry }
+
     /// The pointer is over the game's picture, which draws its own.
     var pointerInGame: Bool {
-        guard let e = entry(at: cursor), e.kind == .wow else { return false }
-        return e.content.contains(cursor)
+        guard let h = hit(at: cursor), h.entry.kind == .wow, case .content = h.part else { return false }
+        return true
+    }
+
+    /// A Mac app's front window that has a title bar (the one full screen if there is one).
+    private func frontWindow(_ e: BureauEntry) -> Int? {
+        guard e.kind == .mac else { return nil }
+        if let full = e.macFull { return full.index }
+        return e.process?.windows.lastIndex { $0.titled }
+    }
+
+    /// Full screen on or off: a window Henge X draws fills the desk (the game drawn at the new size); a Mac app's window
+    /// is given the whole desk by its process, past the menu bar and Dock it otherwise stays clear of.
+    func toggleFullScreen(_ e: BureauEntry, index: Int?) {
+        switch e.kind {
+        case .wow, .files:
+            if let saved = e.savedFrame {
+                e.frame = saved
+                e.savedFrame = nil
+            } else {
+                e.savedFrame = e.frame
+                e.frame = CGRect(origin: .zero, size: size)
+            }
+            if e.kind == .wow { gameFitsWindow(e) }
+            view?.layout(e)
+            Self.log("\(e.name): full screen \(e.isFull ? "on" : "off")")
+        case .mac:
+            if let full = e.macFull {
+                e.macFull = nil
+                e.process?.setWindowFrame(full.index, full.saved, free: false, send: true)
+                Self.log("\(e.name): full screen off")
+            } else if let i = index, let w = e.process?.windows[safe: i] {
+                e.macFull = (i, w.frame)
+                e.process?.setWindowFrame(i, CGRect(origin: .zero, size: size), free: true, send: true)
+                Self.log("\(e.name): window \(i) full screen")
+            }
+            view?.update(e)
+        }
+        revealed = nil
+        dockShown = false
+        view?.chromeChanged()
+    }
+
+    /// The game's screen made the window's size again, drawn at 2x on its pixels (after a resize or full screen).
+    private func gameFitsWindow(_ e: BureauEntry) {
+        let c = e.content.size
+        e.gameSize = CGSize(width: (c.width * pixelScale / 2).rounded(), height: (c.height * pixelScale / 2).rounded())
+        view?.layout(e)
+        Self.log("\(e.name): game screen \(Int(e.gameSize.width))x\(Int(e.gameSize.height)) pt at 2x")
+    }
+
+    /// The yellow button: the app goes to its Dock icon, which brings it back.
+    private func minimize(_ e: BureauEntry) {
+        e.minimized = true
+        if captured === e { captured = nil }
+        if revealed === e { revealed = nil }
+        focused = entries.last { !$0.minimized }
+        view?.restack()
+        view?.chromeChanged()
+        Self.log("\(e.name) minimized")
     }
 
     // MARK: apps and windows
 
     func focus(_ e: BureauEntry) {
+        if e.minimized {
+            e.minimized = false
+            Self.log("\(e.name) back from the Dock")
+        }
         if let i = entries.firstIndex(where: { $0 === e }) {
             entries.remove(at: i)
             entries.append(e)
@@ -446,7 +672,10 @@ final class BureauHub {
         if captured === e { captured = nil }
         if moving?.entry === e { moving = nil }
         if movingMac?.entry === e { movingMac = nil }
-        if focused === e { focused = entries.last }
+        if resizing?.entry === e { resizing = nil }
+        if revealed === e { revealed = nil }
+        if focused === e { focused = entries.last { !$0.minimized } }
+        view?.chromeChanged()
         view?.remove(e)
         Self.log("\(e.name) closed")
     }
@@ -810,16 +1039,36 @@ final class BureauUIView: UIView {
     func restack() {
         for e in hub.entries { if let v = e.view { windows.bringSubviewToFront(v) } }
         for e in hub.entries {
+            e.view?.isHidden = e.minimized
             (e.view as? BureauWindowView)?.active = e === hub.focused
             if e.kind == .mac { updateTitleBars(e) }
         }
         refreshBars()
     }
 
+    /// Full screen came or went, or its title bar or the Dock shows or hides.
+    func chromeChanged() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        menuBar.isHidden = hub.chromeHidden
+        dockView.isHidden = hub.chromeHidden && !hub.dockShown
+        for e in hub.entries { layout(e) }
+        CATransaction.commit()
+        refreshBars()
+        placeCursor()
+    }
+
     /// The title bars over a Mac app's windows, where the process last put them.
     private func updateTitleBars(_ e: BureauEntry) {
         guard let host = e.view as? BureauHostView else { return }
-        let frames = (e.process?.windows ?? []).filter(\.titled).map { rect(hub.macBar(for: $0.frame)) }
+        var frames: [CGRect] = []
+        for (i, w) in (e.process?.windows ?? []).enumerated() where w.titled {
+            if e.macFull?.index == i {
+                if hub.revealed === e { frames.append(rect(hub.fullBar)) } // over the window, while the pointer is at the top
+            } else {
+                frames.append(rect(hub.macBar(for: w.frame)))
+            }
+        }
         host.setBars(frames, title: e.name, active: e === hub.focused, k: k)
     }
 
@@ -914,6 +1163,8 @@ final class BureauUIView: UIView {
         } else {
             dockSeparator.isHidden = true
         }
+        menuBar.isHidden = hub.chromeHidden
+        dockView.isHidden = hub.chromeHidden && !hub.dockShown
         noteLabel.font = .systemFont(ofSize: 14 * k, weight: .medium)
         noteLabel.inset = 10 * k
         arrow.transform = CATransform3DMakeScale(k, k, 1)
@@ -926,6 +1177,7 @@ final class BureauUIView: UIView {
         guard let v = e.view else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        v.isHidden = e.minimized
         switch e.kind {
         case .mac:
             v.frame = canvas.bounds
@@ -933,7 +1185,7 @@ final class BureauUIView: UIView {
             updateTitleBars(e)
         case .wow, .files:
             v.frame = rect(e.frame)
-            (v as? BureauWindowView)?.place(k: k)
+            (v as? BureauWindowView)?.place(k: k, full: e.isFull, showBar: hub.revealed === e)
             if e.kind == .wow, let rv = e.process?.remote?.view, let w = v as? BureauWindowView {
                 // The game's screen at its points, drawn larger to fill the window's pixels.
                 let c = w.content.bounds, g = e.gameSize
@@ -1200,13 +1452,15 @@ final class BureauWindowView: UIView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func place(k: CGFloat) {
+    /// Full screen: the content fills the window, and the title bar shows over it only while `showBar`.
+    func place(k: CGFloat, full: Bool = false, showBar: Bool = true) {
         self.k = k
         let t = BureauHub.titleHeight * k
-        layer.cornerRadius = 10 * k
-        layer.borderWidth = max(1, 0.5 * k)
+        layer.cornerRadius = full ? 0 : 10 * k
+        layer.borderWidth = full ? 0 : max(1, 0.5 * k)
         bar.frame = CGRect(x: 0, y: 0, width: bounds.width, height: t)
-        content.frame = CGRect(x: 0, y: t, width: bounds.width, height: bounds.height - t)
+        bar.isHidden = full && !showBar
+        content.frame = full ? bounds : CGRect(x: 0, y: t, width: bounds.width, height: bounds.height - t)
         for (i, l) in lights.enumerated() {
             l.frame = CGRect(x: (9 + CGFloat(i) * 20) * k, y: (t - 12 * k) / 2, width: 12 * k, height: 12 * k)
             l.layer.cornerRadius = 6 * k
