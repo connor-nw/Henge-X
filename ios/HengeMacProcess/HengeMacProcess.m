@@ -115,6 +115,29 @@ static void windows_changed(void) {
     }
 }
 
+/* A picture of the Mac's screen for Henge X's desktop (BureauRemote: what Claude sees): Henge X cannot take one of
+   the context it hosts (a picture of its own views leaves it out), so this process renders its own layers, one point
+   to a pixel, clear where no window is, to a PNG at the path Henge X gives (the app group's container). Main thread.
+   A window whose contents are an IOSurface shown as it is (4K and up, HKSurface.m) comes out empty. */
+static void snapshot_to(NSString *path) {
+    BOOL ok = NO;
+    if (g_root) {
+        UIGraphicsImageRendererFormat *format = [UIGraphicsImageRendererFormat preferredFormat];
+        format.scale = 1;
+        format.opaque = NO;
+        UIGraphicsImageRenderer *r = [[UIGraphicsImageRenderer alloc] initWithSize:g_root.bounds.size format:format];
+        CGFloat h = g_root.bounds.size.height;
+        UIImage *image = [r imageWithActions:^(UIGraphicsImageRendererContext *c) {
+            /* The screen layer is flipped (the Mac's way up): rendered as it is, it came out upside down. */
+            CGContextTranslateCTM(c.CGContext, 0, h);
+            CGContextScaleCTM(c.CGContext, 1, -1);
+            [g_root renderInContext:c.CGContext];
+        }];
+        ok = [UIImagePNGRepresentation(image) writeToFile:path atomically:YES];
+    }
+    send_line([NSString stringWithFormat:@"snapshot %d %@", ok, path]);
+}
+
 /* ---- executable memory ---- */
 
 /* The region the JIT helper granted runs code written here: a second check after henge-ios-jit.c's own, at another
@@ -176,6 +199,9 @@ static void handle(NSArray<NSString *> *f) {
         int i = f[1].intValue;
         double x = f[2].doubleValue, y = f[3].doubleValue;
         hpl_on_main(^{ henge_tl_app_window_set_origin(i, x, y); });
+    } else if ([cmd isEqualToString:@"snapshot"] && f.count >= 2) {
+        NSString *path = [[f subarrayWithRange:NSMakeRange(1, f.count - 1)] componentsJoinedByString:@" "];
+        hpl_on_main(^{ snapshot_to(path); });
     } else if ([cmd isEqualToString:@"winclose"] && f.count >= 2) {
         int i = f[1].intValue;
         hpl_on_main(^{ henge_tl_app_window_close(i); });

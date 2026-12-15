@@ -156,11 +156,13 @@ final class BureauHub {
         files.onChange = { [weak self] in self?.view?.filesChanged() }
         Self.log("desktop up: \(dock.count) items in the Dock (\(dock.map(\.name).joined(separator: ", ")))")
         view?.rebuild()
+        BureauRemote.shared.start()
     }
 
     func end() {
         guard running else { return }
         running = false
+        BureauRemote.shared.stop()
         for e in entries { e.process?.stop() }
         entries.removeAll()
         focused = nil
@@ -452,6 +454,17 @@ final class BureauHub {
     private func close(_ e: BureauEntry) {
         e.process?.stop()
         remove(e)
+    }
+
+    /// A Dock item by its name (case and accents aside), opened as a click on it does, or its app quit as a right
+    /// click does (BureauRemote).
+    func useDockItem(named name: String, quit: Bool) -> Bool {
+        let want = name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+        guard let i = dock.firstIndex(where: { $0.name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) == want })
+                ?? dock.firstIndex(where: { $0.name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).contains(want) })
+        else { return false }
+        if quit { self.quit(dockItem: i) } else { open(dockItem: i) }
+        return true
     }
 
     private func quit(dockItem i: Int) {
@@ -931,6 +944,33 @@ final class BureauUIView: UIView {
             }
         }
         CATransaction.commit()
+    }
+
+    /// The desk as a JPEG, one pixel per point of the desk at scale 1 (BureauRemote): what is on the canvas, the apps'
+    /// screens and the pointer included.
+    /// The Mac apps' screens come as pictures from their processes (`overlays`, by entry): what Henge X hosts from
+    /// another process is left out of a picture of its own views, so each goes in, for the picture only, where the
+    /// app's screen is, under its title bars and the apps in front of it.
+    func snapshot(scale: CGFloat, overlays: [ObjectIdentifier: UIImage] = [:]) -> Data? {
+        let b = canvas.bounds
+        guard b.width > 0, window != nil else { return nil }
+        var added: [UIView] = []
+        for e in hub.entries where e.kind == .mac {
+            guard let image = overlays[ObjectIdentifier(e)], let host = e.view else { continue }
+            let v = UIImageView(image: image)
+            v.frame = host.bounds
+            v.contentMode = .scaleToFill
+            host.insertSubview(v, at: 0)
+            added.append(v)
+        }
+        defer { added.forEach { $0.removeFromSuperview() } }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = hub.size.width / b.width * max(0.1, min(scale, 2))
+        format.opaque = true
+        let image = UIGraphicsImageRenderer(bounds: b, format: format).image { ctx in
+            canvas.layer.render(in: ctx.cgContext)
+        }
+        return image.jpegData(compressionQuality: 0.8)
     }
 
     func placeCursor() {

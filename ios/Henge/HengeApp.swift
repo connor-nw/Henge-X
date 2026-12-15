@@ -43,6 +43,9 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var running: VirtualMac?
     @State private var tab = Tab.macs
+    /// The desktop (Bureau.swift), opened at launch when asked: the launch argument -HengeOpenDesk (devicectl, from the
+    /// Mac that relays Claude to the desk) or the URL henge://desk.
+    @State private var desk = false
     @AppStorage(DeskAppearance.key) private var appearance = DeskAppearance.system
 
     var body: some View {
@@ -67,6 +70,17 @@ struct RootView: View {
         }
         .background(WindowStyle(style: running != nil ? .dark : appearance.style))
         .sheet(isPresented: $jit.showSetup) { JITSetupFlow() }
+        .fullScreenCover(isPresented: $desk) { BureauScreen() }
+        .onOpenURL { url in if url.host == "desk" { desk = true } }
+        .task {
+            // Presented once the first screen is up (a cover asked for before it did not show, 2026-12-15).
+            let args = ProcessInfo.processInfo.arguments
+            HengeLog.log("app", "launch arguments: \(args.dropFirst().joined(separator: " "))")
+            guard args.contains("-HengeOpenDesk") else { return }
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            HengeLog.log("desk", "opened at launch (-HengeOpenDesk)")
+            desk = true
+        }
         .task(id: scenePhase) {
             guard scenePhase == .active else { return }
             machines.collectImports()

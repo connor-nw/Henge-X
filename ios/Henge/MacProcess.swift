@@ -174,6 +174,18 @@ final class MacProcess: ObservableObject {
         ended("stopped")
     }
 
+    /// A picture of the app's screen, written by the process to a PNG at `path` (the desktop's screenshot for Claude);
+    /// `done` says whether it came, within 4 s.
+    private var snapshotWaiters: [String: (Bool) -> Void] = [:]
+    func snapshot(to path: String, done: @escaping (Bool) -> Void) {
+        guard running, control >= 0 else { done(false); return }
+        snapshotWaiters[path] = done
+        send("snapshot \(path)")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak self] in
+            MainActor.assumeIsolated { self?.snapshotWaiters.removeValue(forKey: path)?(false) }
+        }
+    }
+
     /// A window moved by Henge X (its title bar), shown there at once, before the process reports where it went.
     func moveWindow(_ index: Int, to origin: CGPoint) {
         guard index >= 0, index < windows.count else { return }
@@ -257,6 +269,9 @@ final class MacProcess: ObservableObject {
             onChange?()
         case "status":
             status = rest
+        case "snapshot":
+            let ok = rest.hasPrefix("1 ")
+            snapshotWaiters.removeValue(forKey: String(rest.dropFirst(2)))?(ok)
         case "windows":
             let n = rest.split(separator: " ").compactMap { Double($0) }
             windows = stride(from: 0, to: n.count - 4, by: 5).map {
