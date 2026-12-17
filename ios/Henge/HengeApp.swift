@@ -19,7 +19,7 @@ struct HengeApp: App {
         // Without the guard, a brk no debugger answers kills the app instead of failing.
         JITBootstrap.installTrapGuard()
         try? AVAudioSession.sharedInstance().setCategory(.playback, options: [.mixWithOthers])
-        Machines.shared.collectImports()
+        MacOSCleanup.run()
         // The display question: does this iOS have Apple's paravirtualized graphics at all?
         for path in ["/System/Library/Frameworks/ParavirtualizedGraphics.framework/ParavirtualizedGraphics",
                      "/System/Library/PrivateFrameworks/ParavirtualizedGraphics.framework/ParavirtualizedGraphics"] {
@@ -35,83 +35,23 @@ struct HengeApp: App {
     }
 }
 
+/// Henge X opens on its desk (Bureau.swift), on the phone or on an external display: Files, Helium, World of Warcraft
+/// and the Mac apps brought in, each in a process of its own. Since 2026-12-17 there is no macOS to install or start,
+/// so no tabs: the desk's gear button opens Settings (JIT, Mac apps, the log).
 struct RootView: View {
+    /// The tabs Henge X had while it ran macOS; HomeView still names them until the macOS screens leave the sources.
     enum Tab: Hashable { case macs, install, settings }
 
-    @ObservedObject private var machines = Machines.shared
-    @ObservedObject private var jit = JITCoordinator.shared
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var running: VirtualMac?
-    @State private var tab = Tab.macs
-    /// The desktop (Bureau.swift), opened at launch when asked: the launch argument -HengeOpenDesk (devicectl, from the
-    /// Mac that relays Claude to the desk) or the URL henge://desk.
-    @State private var desk = false
-    @AppStorage(DeskAppearance.key) private var appearance = DeskAppearance.system
-
     var body: some View {
-        ZStack {
-            TabView(selection: $tab) {
-                HomeView(running: $running, tab: $tab)
-                    .tabItem { Label("Macs", systemImage: "macwindow") }
-                    .tag(Tab.macs)
-                InstallView()
-                    .tabItem { Label("Install", systemImage: "arrow.down.circle") }
-                    .tag(Tab.install)
-                SettingsView()
-                    .tabItem { Label("Settings", systemImage: "gearshape") }
-                    .tag(Tab.settings)
+        BureauScreen()
+            .background(WindowStyle(style: .dark))
+            .onOpenURL { url in if url.host == "desk" { HengeLog.log("desk", "henge://desk: the desk is already up") } }
+            .task {
+                // The Dock lists the Mac apps brought in: read them before the desk comes up.
+                MacAppsStore.shared.reload()
+                let args = ProcessInfo.processInfo.arguments
+                HengeLog.log("app", "launch arguments: \(args.dropFirst().joined(separator: " "))")
             }
-            .tint(Desk.accentLight)
-            if let running {
-                SessionView(mac: running) { self.running = nil }
-                    .environment(\.colorScheme, .dark) // still dark while it fades out over a light page
-                    .transition(.opacity)
-            }
-        }
-        .background(WindowStyle(style: running != nil ? .dark : appearance.style))
-        .sheet(isPresented: $jit.showSetup) { JITSetupFlow() }
-        .fullScreenCover(isPresented: $desk) { BureauScreen() }
-        .onOpenURL { url in if url.host == "desk" { desk = true } }
-        .task {
-            // Presented once the first screen is up (a cover asked for before it did not show, 2026-12-15).
-            let args = ProcessInfo.processInfo.arguments
-            HengeLog.log("app", "launch arguments: \(args.dropFirst().joined(separator: " "))")
-            guard args.contains("-HengeOpenDesk") else { return }
-            try? await Task.sleep(nanoseconds: 1_500_000_000)
-            HengeLog.log("desk", "opened at launch (-HengeOpenDesk)")
-            desk = true
-        }
-        .task(id: scenePhase) {
-            guard scenePhase == .active else { return }
-            machines.collectImports()
-            jit.enableAtLaunchIfAsked()
-            // StikDebug can launch Henge before it attaches. A task also runs
-            // on the first appearance, when there may be no phase change.
-            for _ in 0..<100 {
-                guard !Task.isCancelled else { return }
-                if JITBootstrap.prewarmed || JITBootstrap.isLive {
-                    jit.objectWillChange.send()
-                    return
-                }
-                if JITBootstrap.debuggedFlag || JITBootstrap.canGrantOwnJIT {
-                    JITBootstrap.prewarm()
-                    // Readiness lives outside the observable coordinator.
-                    jit.objectWillChange.send()
-                    return
-                }
-                do { try await Task.sleep(nanoseconds: 100_000_000) }
-                catch { return } // going into the background cancels this wait
-            }
-        }
-        .onChange(of: jit.attachGeneration) { _ in JITBootstrap.prewarm() } // the built-in helper attached
-        .task { // testing only: HENGE_AUTOPILOT
-            await Autopilot.run { mac in
-                // A session still on screen (its Mac stopped) is closed first: the same value again would start nothing.
-                guard running != nil else { running = mac; return }
-                running = nil
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1) { running = mac }
-            }
-        }
     }
 }
 

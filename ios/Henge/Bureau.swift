@@ -151,8 +151,20 @@ final class BureauHub {
 
     // MARK: the display
 
+    /// Posted when the desk should move: an external display came while it was on the phone, or the display it was on
+    /// went. BureauScreen ends the session and starts it again where it now belongs.
+    static let displayChanged = Notification.Name("HengeDeskDisplayChanged")
+    /// An external display's view that came while the desk was on the phone: it takes the desk once the phone's goes.
+    private weak var waiting: BureauUIView?
+
     func attach(_ v: BureauUIView, screen: UIScreen) {
         if let view, view !== v, view.window != nil {
+            if v.external, !view.external {
+                Self.log("an external display came: the desk moves there")
+                waiting = v
+                NotificationCenter.default.post(name: Self.displayChanged, object: nil)
+                return
+            }
             Self.log("another display for the desk while it has one: left out")
             return
         }
@@ -177,9 +189,17 @@ final class BureauHub {
     }
 
     func detach(_ v: BureauUIView) {
+        if waiting === v { waiting = nil }
         guard view === v else { return }
         view = nil
         display = nil
+        if let w = waiting, let screen = w.window?.windowScene?.screen {
+            waiting = nil
+            attach(w, screen: screen)
+        } else if v.external, running {
+            Self.log("the external display went: the desk comes back to the phone")
+            NotificationCenter.default.post(name: Self.displayChanged, object: nil)
+        }
     }
 
     // MARK: the session
@@ -219,6 +239,7 @@ final class BureauHub {
         let now = makeDock()
         if now.map(\.key) != dock.map(\.key) {
             dock = now
+            Self.log("Dock: \(dock.map(\.name).joined(separator: ", "))")
             view?.dockChanged()
         }
     }
@@ -1631,11 +1652,13 @@ private struct BureauExternalModifier: ViewModifier {
 /// The phone while the desk is up: with an external display, the desk's trackpad and keyboard; without one, the desk
 /// itself, with the trackpad and keyboard over it.
 struct BureauScreen: View {
-    @Environment(\.dismiss) private var dismiss
     @State private var desk: CGSize?
     /// No external display: the desk is drawn here.
     @State private var onPhone = false
     @State private var trackpad = UserDefaults.standard.object(forKey: MacScreenUIView.trackpadKey) as? Bool ?? true
+    @State private var settings = false
+    /// Bumped when a display comes or goes: the desk starts again where it now belongs.
+    @State private var generation = 0
 
     var body: some View {
         ZStack {
@@ -1649,7 +1672,7 @@ struct BureauScreen: View {
                         MacScreenHub.shared.view?.trackpad = trackpad
                     } label: { circle(trackpad ? "cursorarrow" : "hand.point.up.left") }
                     Button { MacScreenHub.shared.view?.toggleKeyboard() } label: { circle("keyboard") }
-                    Button { close() } label: { circle("xmark") }
+                    Button { settings = true } label: { circle("gearshape") }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(14)
             }
@@ -1657,7 +1680,14 @@ struct BureauScreen: View {
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         .modifier(BureauExternalModifier())
-        .task { await start() }
+        .sheet(isPresented: $settings) { SettingsView() }
+        .task(id: generation) { await start() }
+        .onReceive(NotificationCenter.default.publisher(for: BureauHub.displayChanged)) { _ in
+            stop()
+            desk = nil
+            onPhone = false
+            generation += 1
+        }
         .onDisappear { stop() }
     }
 
@@ -1668,6 +1698,8 @@ struct BureauScreen: View {
 
     private func start() async {
         let hub = BureauHub.shared
+        // Again after a display came or went: the phone's desk leaves first (SwiftUI removes it on its next pass).
+        if generation > 0 { try? await Task.sleep(nanoseconds: 400_000_000) }
         // An external display's accessory comes a moment after this screen; without one, the desk goes on the phone.
         for _ in 0..<15 where hub.display == nil { try? await Task.sleep(nanoseconds: 100_000_000) }
         if hub.display == nil {
@@ -1686,11 +1718,6 @@ struct BureauScreen: View {
     private func stop() {
         MacScreenHub.shared.bureau = nil
         BureauHub.shared.end()
-    }
-
-    private func close() {
-        stop()
-        dismiss()
     }
 }
 

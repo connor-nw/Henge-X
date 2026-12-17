@@ -1,40 +1,19 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
+/// Settings, from the desk's gear button (2026-12-17: Henge X runs apps only, without macOS). JIT for the apps'
+/// processes, the Mac apps on the desk, what iOS gave Henge X, and the log.
 struct SettingsView: View {
     @ObservedObject private var jit = JITCoordinator.shared
-    @AppStorage(JITCoordinator.autoEnableKey) private var jitAtLaunch = false
-    @AppStorage(HardwareMouse.speedKey) private var mouseSpeed = 1.0
-    @AppStorage(HardwareMouse.reverseKey) private var reverseScrolling = false
-    @AppStorage(HardwareMouse.scrollSpeedKey) private var scrollSpeed = 0.3
-    @AppStorage(VolumeClicks.inputModeKey) private var inputMode = VolumeClicks.InputMode.touchscreen
-    @AppStorage(VolumeClicks.modeKey) private var volumeMode = VolumeClicks.Mode.delayHold
-    @AppStorage(VolumeClicks.swapKey) private var swapButtons = false
-    @AppStorage(PhysicalMouseButtons.swapKey) private var swapMouseButtons = false
-    @AppStorage(EngineTuning.refreshKey) private var refreshRate = 60
-    @AppStorage(EngineTuning.fastFlushKey) private var fastFlush = true
-    @AppStorage(EngineTuning.wfiSpinKey) private var wfiSpin = false
-    @AppStorage(EngineTuning.superblocksKey) private var superblocks = false
-    @AppStorage(JITBootstrap.codeCacheKey) private var codeCacheMB = JITBootstrap.defaultCodeCacheMB
-    @AppStorage(DeskAppearance.key) private var appearance = DeskAppearance.system
-    @AppStorage(LayoutAspect.key) private var layoutAspect = LayoutAspect.hengeX
-    @AppStorage(DeckStyle.key) private var deckStyle = DeckStyle.hengeX
-    @AppStorage(InstantResume.key) private var instantResume = false
-    @AppStorage(MacAppsFeature.key) private var macApps = false
-    @AppStorage(MacExternalUIView.widthKey) private var externalWidth = MacExternalUIView.defaultWidth
-    @State private var showProcessTest = false
+    @ObservedObject private var store = MacAppsStore.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var picking = false
 
-    /// The second footer paragraph: how you click, given the selected input mode.
-    private var inputDescription: String {
-        if inputMode == .touchscreen {
-            return "Tap to click once. Tap then hold to begin dragging. Quickly tap with two fingers to right-click."
-        }
-        switch volumeMode {
-        case .delayHold:
-            return "Delay hold waits to see if you're holding or just clicking the volume button, which results in all clicks being ~0.5s long."
-        case .tapThenDrag:
-            return "Tap then drag waits to see if you're holding or just clicking the volume button, but it unconditionally sends a single click regardless of whether you tap or hold, which results in shorter clicks at the cost of sending a click before holding."
-        case .intercept:
-            return "Activates the camera in order to intercept volume keys properly. This causes the volume keys to behave in the same way a mouse's buttons do, but it causes higher temperatures, as the camera is always on."
+    private var pairing: String {
+        guard JITPairingFileStore.exists else { return "None" }
+        switch JITPairingFileStore.source {
+        case .onDevice?: return "Made on this \(Device.name)"
+        default: return "Imported"
         }
     }
 
@@ -42,144 +21,31 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section("JIT") {
-                    LabeledContent("Status", value: JITBootstrap.ready ? "On" : "Off")
-                    Picker("Method", selection: $jit.method) {
-                        ForEach(JITMethod.allCases) { Text($0.title).tag($0) }
-                    }
-                    Text(jit.method == .automatic ? jit.automaticDescription : "Henge X uses \(jit.method.title).")
-                        .font(.footnote).foregroundStyle(.secondary)
+                    LabeledContent("Pairing file", value: pairing)
                     Button("Set up JIT") { jit.showSetup = true }
-                    Toggle("Turn on JIT when Henge X opens", isOn: $jitAtLaunch)
-                    if jitAtLaunch {
-                        Text("Henge X connects LocalDevVPN first when it is off, and comes back.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                    LabeledContent("Code region", value: "\(JITBootstrap.jitBytes >> 20) MB, claimed once per launch")
-                }
-                .listRowBackground(Desk.card)
-                Section("Memory") {
-                    LabeledContent("Extra memory", value: Entitlements.increasedMemory ? "On" : "Off")
-                    LabeledContent("Henge X's limit", value: ByteText.string(UInt64(Entitlements.memoryLimitAtLaunch)))
-                    LabeledContent("Free for Henge X", value: ByteText.string(UInt64(henge_available_memory())))
-                    Text(Entitlements.increasedMemory
-                         ? "A Mac's memory is kept out of this limit once JIT is on. If iOS refuses that, it uses free storage instead."
-                         : "This install isn't signed with the increased memory limit entitlement. Reinstall Henge X with a certificate that has it. Export your Mac first if the reinstall replaces the app's data.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                .listRowBackground(Desk.card)
-                if Device.isPad {
-                    Section("Mouse and Trackpad") {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Pointer speed")
-                            Slider(value: $mouseSpeed, in: 0.5...3)
-                        }
-                        Toggle("Reverse scrolling", isOn: $reverseScrolling)
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Scroll speed")
-                            Slider(value: $scrollSpeed, in: 0.1...1.5)
-                        }
-                        Toggle("Swap physical right and middle buttons", isOn: $swapMouseButtons)
-                        Text("Only enable this if your physical mouse's right and middle buttons are reversed in the Mac. Touch controls stay unchanged. Restart the Mac session to apply.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                        Text("A Magic Keyboard or a Bluetooth mouse moves the Mac's pointer. Pointer speed changes apply the next time a Mac starts; scroll speed changes apply immediately.")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                    .listRowBackground(Desk.card)
-                }
-                if !Device.isPad {
-                    Section("Trackpad") {
-                        Picker("Input mode", selection: $inputMode) {
-                            Text("Touchscreen").tag(VolumeClicks.InputMode.touchscreen)
-                            Text("Volume buttons").tag(VolumeClicks.InputMode.volumeButtons)
-                        }
-                        .pickerStyle(.menu)
-                        if inputMode == .volumeButtons {
-                            Picker("Button mode", selection: $volumeMode) {
-                                Text("Delay hold").tag(VolumeClicks.Mode.delayHold)
-                                Text("Tap then drag").tag(VolumeClicks.Mode.tapThenDrag)
-                                Text("Camera intercept").tag(VolumeClicks.Mode.intercept)
-                            }
-                            .pickerStyle(.menu)
-                            Toggle("Swap buttons", isOn: $swapButtons)
-                        }
-                        Text("Henge X is able to emulate a Magic Trackpad, allowing you to perform native macOS gestures using your device's touchscreen.\n\n\(inputDescription)")
-                            .font(.footnote).foregroundStyle(.secondary)
-                    }
-                    .listRowBackground(Desk.card)
-                }
-                Section("Performance") {
-                    Picker("Mac refresh rate", selection: $refreshRate) {
-                        Text("30 Hz").tag(30)
-                        Text("60 Hz").tag(60)
-                        Text("120 Hz").tag(120)
-                    }
-                    .pickerStyle(.segmented)
-                    Toggle("Faster disk writes", isOn: $fastFlush)
-                    Toggle("Quicker wake from idle", isOn: $wfiSpin)
-                    Toggle("Superblocks (experimental)", isOn: $superblocks)
-                    Picker("Code cache", selection: $codeCacheMB) {
-                        Text("512 MB").tag(512)
-                        Text("1 GB").tag(1024)
-                        Text("1.5 GB").tag(1536)
-                    }
-                    Text("A bigger code cache empties less often and takes more memory (about 1.75 times its size); Henge X picks one by its memory limit: 1.5 GB where there is plenty, 512 MB where there is little. Applies the next time Henge X opens. If JIT stops turning on, or a Mac closes Henge X during setup, choose a smaller one.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                    Text("macOS draws a frame for every refresh: 30 Hz leaves the most of the emulated CPU to apps, at the cost of choppier animation; 60 Hz is smoother. Faster disk writes order them without waiting for a full sync; a sudden power loss could lose the last ones. Quicker wake keeps an idle CPU watching for work for 50 µs, at some battery cost. Superblocks let translated code run past conditional branches. Changes apply the next time a Mac starts.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                .listRowBackground(Desk.card)
-                Section("Instant Resume") {
-                    Toggle("Resume where you left off", isOn: $instantResume)
-                    Text("When you leave Henge X, the running Mac is saved to storage, and opening it again picks up where it was in a few seconds, even after iOS closes Henge X. The save is about the size of the Mac's memory in use, compressed. The Mac pauses while Henge X is in the background, so its sound stops. Experimental.")
+                    Text("Helium, World of Warcraft and the other Mac apps turn on JIT in their own process with this pairing file, through LocalDevVPN.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 .listRowBackground(Desk.card)
                 Section("Mac Apps") {
-                    Toggle("Mac apps without macOS", isOn: $macApps)
-                    Text("Bring in a .dmg or an .app (the + button on Home) and run it inside Henge X through its own translation layer, without starting a Mac. Programs without windows run today; apps with windows don't yet. Experimental.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                    Picker("On an external display", selection: $externalWidth) {
-                        Text("3840 × 2160").tag(3840)
-                        Text("3200 × 1800").tag(3200)
-                        Text("2880 × 1620").tag(2880)
-                        Text("2560 × 1440").tag(2560)
+                    ForEach(store.apps.filter { $0.url.pathExtension.lowercased() == "app" }) { app in
+                        Text(app.name)
                     }
-                    Text("The size of the Mac's screen when a display is connected, in points. Every size is drawn at the display's full resolution: 3840 × 2160 fits the most on a 4K display, 2560 × 1440 shows text as large as a Mac does on a 27-inch display. Applies the next time a Mac app opens.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                    Button("Test a separate process") { showProcessTest = true }
-                    Text("Starts a second process for Mac apps, turns on JIT in it and shows what it draws: the first step towards several Mac apps at once. Experimental.")
+                    .onDelete { offsets in
+                        let shown = store.apps.filter { $0.url.pathExtension.lowercased() == "app" }
+                        for i in offsets where i < shown.count { store.delete(shown[i]) }
+                    }
+                    Button("Add a Mac App…") { picking = true }
+                    if let busy = store.busy { Text(busy).font(.footnote).foregroundStyle(.secondary) }
+                    if let problem = store.problem { Text(problem).font(.footnote).foregroundStyle(.red) }
+                    Text("A .dmg or an .app. It goes in the Dock; swipe it here to remove it.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 .listRowBackground(Desk.card)
-                Section("Aspect") {
-                    Picker("Aspect", selection: $layoutAspect) {
-                        ForEach(LayoutAspect.allCases) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    Text(layoutAspect == .classic
-                         ? "Henge classic: the Mac's screen full width at the top, the keyboard and a large trackpad under it."
-                         : "Henge X: as WindowsiOS X, the Mac's screen in a panel down to half the \(Device.name), the keyboard bigger and the trackpad under it. For a Mac that fills the panel, choose Laptop in its Screen settings.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                .listRowBackground(Desk.card)
-                Section("macOS Deck") {
-                    Picker("macOS Deck", selection: $deckStyle) {
-                        ForEach(DeckStyle.allCases) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    Text(deckStyle == .alt
-                         ? "Henge ALT: the deck as in the video of macOS 27.2 on the half-folded iPhone Duo: slate-violet, the keys straight on it, a violet trackpad, the tools bare on the deck."
-                         : "Henge X: the current deck, in iOS dark mode's colours: near-black keys in a dark well, a grey trackpad, the tools in a capsule.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                .listRowBackground(Desk.card)
-                Section("Appearance") {
-                    Picker("Appearance", selection: $appearance) {
-                        ForEach(DeskAppearance.allCases) { Text($0.title).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    Text("System follows the \(Device.name)'s Light or Dark setting. Henge X stays dark while a Mac is running.")
-                        .font(.footnote).foregroundStyle(.secondary)
+                Section("Memory") {
+                    LabeledContent("Extended addressing", value: Entitlements.extendedAddressing ? "On" : "Off")
+                    LabeledContent("Increased memory limit", value: Entitlements.increasedMemory ? "On" : "Off")
+                    LabeledContent("Limit", value: ByteText.string(UInt64(Entitlements.memoryLimitAtLaunch)))
                 }
                 .listRowBackground(Desk.card)
                 Section("Log") {
@@ -190,7 +56,13 @@ struct SettingsView: View {
             .scrollContentBackground(.hidden)
             .background(Desk.page)
             .navigationTitle("Settings")
-            .sheet(isPresented: $showProcessTest) { MacProcessTestView() }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .fileImporter(isPresented: $picking, allowedContentTypes: [.diskImage, .applicationBundle, .folder]) { result in
+                if case .success(let url) = result { store.bring(in: url) }
+            }
+            .sheet(isPresented: $jit.showSetup) { JITSetupFlow() }
+            .onAppear { if store.apps.isEmpty { store.reload() } }
         }
+        .preferredColorScheme(.dark)
     }
 }
