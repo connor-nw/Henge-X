@@ -288,6 +288,16 @@ final class BureauRemote {
                 a["kind"] = "settings"
                 a["windows"] = [["frame": box(e.frame), "title bar": box(e.titleBar)]]
                 a["page"] = "\(hub.settings.page)"
+            case .browser:
+                a["kind"] = "browser"
+                a["windows"] = [["frame": box(e.frame), "title bar": box(e.titleBar)]]
+                if let b = e.browser {
+                    a["tabs"] = b.tabs.enumerated().map { i, t -> [String: Any] in
+                        ["title": t.title, "url": orNull(t.url?.absoluteString), "active": i == b.active, "loading": t.loading]
+                    }
+                    if b.editing { a["address field"] = b.text }
+                    if let d = b.dialog { a["sheet"] = d.message }
+                }
             case .files:
                 a["kind"] = "files"
                 a["windows"] = [["frame": box(e.frame), "title bar": box(e.titleBar)]]

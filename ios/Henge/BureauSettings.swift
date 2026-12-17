@@ -390,6 +390,7 @@ final class BureauSettings {
             let apps = macApps
             guard let i = selectedApp, i < apps.count else { return }
             BureauHub.log("Settings: removes \(apps[i].name)")
+            BureauHub.shared.quitApp(at: apps[i].url) // it can't keep running from what is deleted
             MacAppsStore.shared.delete(apps[i])
             selectedApp = nil
         case .setUpJIT: NotificationCenter.default.post(name: BureauHub.phoneAction, object: "jit")

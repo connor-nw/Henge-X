@@ -140,10 +140,51 @@ final class MacAppsStore: ObservableObject {
         bring(in: samples)
     }
 
+    /// The app taken out of Henge X whole, as an app deleted on an iPhone: its bundle, the copy its process ran from
+    /// (the app group's), and what it kept in the desk's home (its Library folders, found by its bundle identifier or
+    /// its name). The desk's own folders (Downloads, Documents, Desktop) are left as they are.
     func delete(_ app: MacApp) {
-        try? FileManager.default.removeItem(at: app.url)
-        try? FileManager.default.removeItem(at: Self.output(for: app))
-        reload()
+        let url = app.url, output = Self.output(for: app)
+        Task.detached(priority: .userInitiated) {
+            let fm = FileManager.default
+            var gone: [String] = []
+            func size(_ u: URL) -> Int64 {
+                var total: Int64 = 0
+                if let e = fm.enumerator(at: u, includingPropertiesForKeys: [.totalFileAllocatedSizeKey]) {
+                    for case let f as URL in e {
+                        total += Int64((try? f.resourceValues(forKeys: [.totalFileAllocatedSizeKey]))?.totalFileAllocatedSize ?? 0)
+                    }
+                }
+                return total
+            }
+            func remove(_ u: URL) {
+                guard fm.fileExists(atPath: u.path) else { return }
+                let mb = size(u) / 1_000_000
+                if (try? fm.removeItem(at: u)) != nil { gone.append("\(u.lastPathComponent) (\(mb) MB)") }
+            }
+            let info = NSDictionary(contentsOf: url.appendingPathComponent("Contents/Info.plist"))
+            let bundleID = (info?["CFBundleIdentifier"] as? String)?.lowercased()
+            let name = url.deletingPathExtension().lastPathComponent.lowercased()
+            remove(url)
+            remove(output)
+            if let id = Bundle.main.bundleIdentifier,
+               let group = fm.containerURL(forSecurityApplicationGroupIdentifier: "group." + id) {
+                remove(group.appendingPathComponent("Mac Apps", isDirectory: true).appendingPathComponent(url.lastPathComponent))
+            }
+            if let library = BureauHub.home?.appendingPathComponent("Library", isDirectory: true) {
+                for sub in ["Application Support", "Caches", "Preferences", "Saved Application State", "HTTPStorages", "WebKit", "Logs"] {
+                    let dir = library.appendingPathComponent(sub, isDirectory: true)
+                    for item in (try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [] {
+                        let n = item.lastPathComponent.lowercased()
+                        let mine = (bundleID.map { n.hasPrefix($0) } ?? false) || n == name || n.hasPrefix(name + ".")
+                            || n.hasPrefix(name + " ")
+                        if mine { remove(item) }
+                    }
+                }
+            }
+            HengeLog.log("macapps", "\(url.lastPathComponent) deleted: \(gone.isEmpty ? "nothing found" : gone.joined(separator: ", "))")
+            await MainActor.run { self.reload() }
+        }
     }
 
     /// What a program printed, beside it (visible in Files, for a run that ended Henge).

@@ -405,6 +405,25 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private var softKeyboard = false
     private let noKeyboard = UIView(frame: .zero)
     override var inputView: UIView? { softKeyboard ? nil : noKeyboard }
+
+    /// The keys back to the desk (the browser's address field), with the iOS keyboard up or not.
+    func takeKeyboard(soft: Bool) {
+        if softKeyboard != soft {
+            softKeyboard = soft
+            reloadInputViews()
+        }
+        if !isFirstResponder { _ = becomeFirstResponder() }
+    }
+
+    /// In touch mode on the desk, a finger on a browser's page goes to the page itself (WebKit's own touches: links,
+    /// scrolling, pinching, its fields and the keyboard), not to this view.
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if !trackpad, event?.type == .touches, let w = window,
+           let target = MacScreenHub.shared.bureau?.view?.touchTarget(at: convert(point, to: w)) {
+            return target
+        }
+        return super.hitTest(point, with: event)
+    }
     func toggleKeyboard() {
         softKeyboard.toggle()
         if !isFirstResponder { _ = becomeFirstResponder() }

@@ -251,6 +251,47 @@ def controller():
     return pil(s)
 
 
+def globe():
+    """A globe, Henge X's own browser glyph: a blue sphere with its meridians and parallels, lit at the top left."""
+    s = surface()
+    c = cairo.Context(s)
+    cx = cy = 50 * U
+    r = 33 * U
+    c.arc(cx, cy, r, 0, 2 * math.pi)
+    body = cairo.RadialGradient(cx - 12 * U, cy - 14 * U, 3 * U, cx, cy, r)
+    body.add_color_stop_rgba(0, *hexc("#8fd0ff"))
+    body.add_color_stop_rgba(0.55, *hexc("#2f8ff0"))
+    body.add_color_stop_rgba(1, *hexc("#1449b8"))
+    c.set_source(body)
+    c.fill()
+    c.save()
+    c.arc(cx, cy, r, 0, 2 * math.pi)
+    c.clip()
+    c.set_line_width(1.6 * U)
+    c.set_source_rgba(1, 1, 1, 0.78)
+    for k in (-2, -1, 0, 1, 2):
+        # Meridians: ellipses narrowing towards the edge.
+        w = abs(math.cos(k * math.pi / 5)) * r
+        c.save()
+        c.translate(cx, cy)
+        c.scale(max(w, 0.01) / r, 1)
+        c.arc(0, 0, r, 0, 2 * math.pi)
+        c.restore()
+        c.stroke()
+    for k in (-2, -1, 0, 1, 2):
+        y = cy + k * r * 0.38
+        half = math.sqrt(max(r * r - (y - cy) ** 2, 0))
+        c.move_to(cx - half, y)
+        c.line_to(cx + half, y)
+        c.stroke()
+    c.restore()
+    c.arc(cx, cy, r - 0.6 * U, 0, 2 * math.pi)
+    c.set_line_width(1.2 * U)
+    c.set_source_rgba(1, 1, 1, 0.55)
+    c.stroke()
+    return pil(s)
+
+
 def compose(base, glyph, blur=2.4, dy=1.6, alpha=0.32):
     return Image.alpha_composite(Image.alpha_composite(base, shadow(glyph, blur, dy, alpha)), glyph)
 
@@ -268,6 +309,9 @@ def main(out):
     game = compose(tile("#565c6a", "#1b1e25"), controller(), blur=2.0, dy=1.8, alpha=0.45)
     game = glass(game, rim=0.55, gloss=0.16)
     game.save(f"{out}/icon-game.png")
+    browser = compose(tile("#fdfeff", "#dde3ec"), globe(), blur=2.2, dy=1.8, alpha=0.35)
+    browser = glass(browser, rim=0.9, gloss=0.18)
+    browser.save(f"{out}/icon-browser.png")
 
 
 if __name__ == "__main__":

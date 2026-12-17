@@ -40,6 +40,28 @@ enum DeskText {
     }
 
     private static let table: [String: [String]] = [
+        // The browser, as Safari has its words.
+        "Browser": ["Browser", "Navigateur", "Browser", "Navegador", "Browser", "Navegador", "ブラウザ"],
+        "browser.search": ["Search or enter website name", "Rechercher ou saisir le nom d’un site",
+                           "Suchbegriff oder Websitename eingeben", "Buscar o introducir nombre del sitio web",
+                           "Cerca o inserisci il nome del sito web", "Buscar ou digitar o nome do site", "検索/Webサイト名入力"],
+        "browser.searchFor": ["Search Google for “%@”", "Rechercher « %@ » sur Google", "„%@“ mit Google suchen",
+                              "Buscar “%@” en Google", "Cerca “%@” con Google", "Buscar “%@” no Google", "Googleで“%@”を検索"],
+        "Start Page": ["Start Page", "Page de démarrage", "Startseite", "Página de inicio", "Pagina iniziale", "Página Inicial",
+                       "スタートページ"],
+        "Frequently Visited": ["Frequently Visited", "Fréquemment consultés", "Häufig besucht", "Visitados con frecuencia",
+                               "Visitati di frequente", "Visitados com frequência", "よく閲覧するサイト"],
+        "Untitled": ["Untitled", "Sans titre", "Ohne Titel", "Sin título", "Senza titolo", "Sem título", "名称未設定"],
+        "OK": ["OK", "OK", "OK", "Aceptar", "OK", "OK", "OK"],
+        "Done": ["Done", "OK", "Fertig", "OK", "Fine", "OK", "完了"],
+        "browser.history": ["History", "Historique", "Verlauf", "Historial", "Cronologia", "Histórico", "履歴"],
+        "browser.private": ["Private Browsing", "Navigation privée", "Privates Surfen", "Navegación privada",
+                            "Navigazione privata", "Navegação Privada", "プライベートブラウズ"],
+        "browser.matches": ["%1 of %2", "%1 sur %2", "%1 von %2", "%1 de %2", "%1 di %2", "%1 de %2", "%2件中%1件"],
+        "Cancel": ["Cancel", "Annuler", "Abbrechen", "Cancelar", "Annulla", "Cancelar", "キャンセル"],
+        "browser.error": ["The page couldn’t be opened.", "Impossible d’ouvrir la page.", "Die Seite konnte nicht geöffnet werden.",
+                          "No se ha podido abrir la página.", "Impossibile aprire la pagina.", "Não foi possível abrir a página.",
+                          "ページを開けません。"],
         // The desk and Files.
         "Files": ["Files", "Fichiers", "Dateien", "Archivos", "File", "Arquivos", "ファイル"],
         "Settings": ["Settings", "Réglages", "Einstellungen", "Ajustes", "Impostazioni", "Ajustes", "設定"],

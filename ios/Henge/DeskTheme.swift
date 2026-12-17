@@ -239,6 +239,7 @@ enum DeskIcons {
     static let downloads = named("downloads")
     static let settings = named("settings")
     static let game = named("game")
+    static let browser = named("browser")
 
     /// The Mac's own icons, if it copied them in (Library/desk-icons, ~/Downloads/icones-mac.sh): the Finder's, Settings',
     /// the Downloads folder's, the game's and each kind of file's (type-folder, type-generic, type-app, ext-<extension>).
