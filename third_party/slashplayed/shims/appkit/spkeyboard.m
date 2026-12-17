@@ -811,7 +811,29 @@ static void sp_keyboard_menu(CGPoint at) {
 // it there, and the box losing focus (Return sent a chat line, Escape) closes it, so letters don't go to
 // the game's key bindings. A keyboard closed with Done stays closed while the box keeps focus, until the
 // UI focuses it again (Say chosen with chat open: the addon's message changes, the rect the same).
+// Henge X (not Slashplayed's): in its desk the game's window takes no touches or keys of its own, the host's does,
+// so the host's keyboard types for the game. A box's focus goes to the host instead (sphosted.m's
+// sp_hosted_set_keyboard): has, and the box in fractions of the game (origin bottom left), at every new message
+// of the strip (the same box focused again included, which reopens a keyboard the person closed).
+static void (*sp_hosted_keyboard)(int has, double x, double y, double w, double h);
+
 static void sp_keyboard_focus(BOOL known, CGRect box) {
+    if (sp_hosted && sp_hosted_keyboard) {
+        if (known != sp_kb_focus_known) sp_keyboard_say(known ? @"the SPKeyboard addon's strip is showing" : @"no SPKeyboard strip");
+        sp_kb_focus_known = known;
+        BOOL had = !CGRectIsNull(sp_kb_focus);
+        sp_kb_focus = box;
+        if (CGRectIsNull(box)) {
+            if (!had) return;
+            sp_keyboard_say(@"no box has focus: the host's keyboard closes");
+            sp_hosted_keyboard(0, 0, 0, 0, 0);
+            return;
+        }
+        sp_keyboard_say([NSString stringWithFormat:@"a box has focus at %.3f,%.3f %.3fx%.3f: the host's keyboard", box.origin.x,
+                         box.origin.y, box.size.width, box.size.height]);
+        sp_hosted_keyboard(1, box.origin.x, box.origin.y, box.size.width, box.size.height);
+        return;
+    }
     CGRect r = CGRectNull;
     if (!CGRectIsNull(box)) {
         CGRect g = sp_game_rect();

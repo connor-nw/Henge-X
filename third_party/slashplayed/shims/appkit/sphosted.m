@@ -57,6 +57,13 @@ __attribute__((visibility("default"))) void sp_hosted_begin_scene(UIWindowScene 
     sp_loading_attach();
 }
 
+// The host's keyboard (spkeyboard.m): told when one of the game's text boxes gains or loses focus.
+__attribute__((visibility("default"))) void sp_hosted_set_keyboard(void (*cb)(int, double, double, double, double)) {
+#if !TARGET_OS_VISION
+    sp_hosted_keyboard = cb;
+#endif
+}
+
 // The window's root view controller (spevent.m's), for a screen the process presents over the game's window
 // before the client loads (the sign-in).
 __attribute__((visibility("default"))) UIViewController *sp_hosted_root(void) {

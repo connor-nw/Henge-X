@@ -4,6 +4,7 @@
 // directly whatever the pointer's mode (the desk lets every other touch through). The pointer clicks it too
 // (BureauHub.controlButton), from the place this view reports.
 
+import GameController
 import SwiftUI
 import UIKit
 
@@ -12,9 +13,12 @@ import UIKit
 enum DeskControlPlace {
     static let phoneKey = "HengeDeskButtonPlace"
     static let externalKey = "HengeDeskButtonPlaceExternal"
-    /// Bottom right, as before it moved.
+    static let stickKey = "HengeDeskStickPlace"
+    /// The button bottom right, as before it moved; the stick on the left, above the game's chat.
     static func get(_ key: String) -> CGPoint {
-        guard let a = UserDefaults.standard.array(forKey: key) as? [Double], a.count == 2 else { return CGPoint(x: 1, y: 1) }
+        guard let a = UserDefaults.standard.array(forKey: key) as? [Double], a.count == 2 else {
+            return key == stickKey ? CGPoint(x: 0, y: 0.45) : CGPoint(x: 1, y: 1)
+        }
         return CGPoint(x: min(max(a[0], 0), 1), y: min(max(a[1], 0), 1))
     }
     static func set(_ p: CGPoint, _ key: String) {
@@ -59,6 +63,7 @@ final class DeskControlView: UIView {
     static let margin: CGFloat = 14
 
     private let button = DeskControlButton(type: .custom)
+    private let stick = DeskStickView()
     private let glass = UIVisualEffectView(effect: nil)
     /// The keyboard's frame in this view while it's up (its notifications; nil when down). The keyboard layout guide
     /// didn't come back down when the keyboard left for the desk's empty input view, and kept the button up.
@@ -91,8 +96,13 @@ final class DeskControlView: UIView {
         let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
         pan.maximumNumberOfTouches = 1
         button.addGestureRecognizer(pan)
+        addSubview(stick)
+        stick.owner = self
         restyle()
         NotificationCenter.default.addObserver(self, selector: #selector(stateChanged), name: BureauHub.stateChanged, object: nil)
+        for name in [NSNotification.Name.GCControllerDidConnect, .GCControllerDidDisconnect] {
+            NotificationCenter.default.addObserver(self, selector: #selector(stateChanged), name: name, object: nil)
+        }
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
@@ -124,7 +134,15 @@ final class DeskControlView: UIView {
         }]
     }
 
-    @objc private func stateChanged() { restyle() }
+    @objc private func stateChanged() {
+        restyle()
+        let show = BureauHub.shared.wantsStick
+        if show == stick.isHidden {
+            stick.isHidden = !show
+            if !show { stick.release() }
+            BureauHub.log("the touch stick: \(show ? "shown" : "hidden")")
+        }
+    }
 
     private func restyle() {
         let light = DeskTheme.lightMode
@@ -149,14 +167,18 @@ final class DeskControlView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        let c = dragCenter.map(clamp) ?? center(for: place)
+        let c = dragCenter.map { clamp($0) } ?? center(for: place)
         let f = CGRect(x: c.x - Self.size / 2, y: c.y - Self.size / 2, width: Self.size, height: Self.size)
         button.frame = f
         glass.frame = f
+        let s = stick.dragCenter.map { clamp($0, DeskStickView.size) } ?? center(for: stick.place, DeskStickView.size)
+        stick.frame = CGRect(x: s.x - DeskStickView.size / 2, y: s.y - DeskStickView.size / 2, width: DeskStickView.size, height: DeskStickView.size)
         report()
+        // The keyboard's top for the hub (the game's box kept above it).
+        BureauHub.shared.keyboardTop = keyboard?.minY
     }
 
-    /// The keyboard came, went or changed: the button goes above it, or back where it belongs, with it.
+    /// The keyboard came, went or changed: the controls go above it, or back where they belong, with it.
     @objc private func keyboardChanged(_ n: Notification) {
         guard let w = window else { return }
         // The desk's keys with no keyboard drawn (its empty input view): down, whatever frame iOS reports or doesn't
@@ -185,32 +207,30 @@ final class DeskControlView: UIView {
         }
     }
 
-    /// Where its centre may go.
-    private var limits: CGRect { range(keyboard: true) }
-
-    private func range(keyboard counts: Bool) -> CGRect {
+    /// Where the centre of a control of that size may go.
+    private func range(_ size: CGFloat = DeskControlView.size, keyboard counts: Bool = true) -> CGRect {
         // The window's own insets (its corners and home indicator): this view's, given by SwiftUI's hosting view, also
         // count a keyboard, and kept counting it once the desk's keyboard had gone (the button stayed up).
         let insets = window?.safeAreaInsets ?? safeAreaInsets
         var a = bounds.inset(by: insets).insetBy(dx: Self.margin, dy: Self.margin)
         if counts, let k = keyboard { a.size.height = max(0, min(a.maxY, k.minY - Self.margin) - a.minY) }
-        let r = a.insetBy(dx: Self.size / 2, dy: Self.size / 2)
+        let r = a.insetBy(dx: size / 2, dy: size / 2)
         return r.width > 0 && r.height > 0 ? r : CGRect(x: a.midX, y: a.midY, width: 0, height: 0)
     }
 
     /// Its place on the whole screen; only pushed up when the keyboard would cover it.
-    private func center(for p: CGPoint) -> CGPoint {
-        let r = range(keyboard: false)
-        return clamp(CGPoint(x: r.minX + p.x * r.width, y: r.minY + p.y * r.height))
+    private func center(for p: CGPoint, _ size: CGFloat = DeskControlView.size) -> CGPoint {
+        let r = range(size, keyboard: false)
+        return clamp(CGPoint(x: r.minX + p.x * r.width, y: r.minY + p.y * r.height), size)
     }
 
-    private func clamp(_ c: CGPoint) -> CGPoint {
-        let r = limits
+    fileprivate func clamp(_ c: CGPoint, _ size: CGFloat = DeskControlView.size) -> CGPoint {
+        let r = range(size)
         return CGPoint(x: min(max(c.x, r.minX), r.maxX), y: min(max(c.y, r.minY), r.maxY))
     }
 
-    private func fraction(of c: CGPoint) -> CGPoint {
-        let r = range(keyboard: false)
+    fileprivate func fraction(of c: CGPoint, _ size: CGFloat = DeskControlView.size) -> CGPoint {
+        let r = range(size, keyboard: false)
         return CGPoint(x: r.width > 0 ? (c.x - r.minX) / r.width : 1, y: r.height > 0 ? (c.y - r.minY) / r.height : 1)
     }
 
@@ -264,10 +284,150 @@ final class DeskControlView: UIView {
 
     // MARK: touches
 
-    /// Only the button takes touches; the desk below gets every other one.
+    /// Only the button and the stick take touches; the desk below gets every other one.
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard !isHidden, button.frame.insetBy(dx: -6, dy: -6).contains(point) else { return nil }
-        return button
+        guard !isHidden else { return nil }
+        if button.frame.insetBy(dx: -6, dy: -6).contains(point) { return button }
+        if !stick.isHidden, stick.frame.contains(point),
+           hypot(point.x - stick.frame.midX, point.y - stick.frame.midY) <= DeskStickView.size / 2 + 6 { return stick }
+        return nil
+    }
+}
+
+/// The touch stick over World of Warcraft: a gamepad's left stick (the game's process makes a virtual one), which moves
+/// the character as a gamepad's does. A finger that moves steers at once; held still half a second, it carries the
+/// stick elsewhere instead, kept for the next time.
+final class DeskStickView: UIView {
+    static let size: CGFloat = 104
+    private static let knobSize: CGFloat = 46
+
+    weak var owner: DeskControlView?
+    fileprivate var place = DeskControlPlace.get(DeskControlPlace.stickKey)
+    fileprivate var dragCenter: CGPoint?
+    private let base = UIVisualEffectView(effect: nil)
+    private let knob = UIView()
+    private enum Mode { case undecided, steering, moving }
+    private var mode = Mode.undecided
+    private var touch: UITouch?
+    private var start: CGPoint = .zero
+    private var startCenter: CGPoint = .zero
+    private var holdTimer: Timer?
+    private var sent = CGPoint.zero
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isHidden = true
+        isMultipleTouchEnabled = false
+        base.isUserInteractionEnabled = false
+        base.clipsToBounds = true
+        addSubview(base)
+        knob.isUserInteractionEnabled = false
+        knob.layer.cornerRadius = Self.knobSize / 2
+        knob.layer.shadowColor = UIColor.black.cgColor
+        knob.layer.shadowOpacity = 0.25
+        knob.layer.shadowRadius = 4
+        knob.layer.shadowOffset = CGSize(width: 0, height: 1)
+        addSubview(knob)
+        alpha = 0.85
+        accessibilityLabel = "Movement stick"
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        base.frame = bounds
+        if #available(iOS 26.0, *) {
+            base.effect = UIGlassEffect(style: .clear)
+            DeskTheme.round(base, Self.size / 2)
+        } else {
+            base.effect = UIBlurEffect(style: .systemUltraThinMaterialDark)
+            base.layer.cornerRadius = Self.size / 2
+        }
+        knob.backgroundColor = UIColor.white.withAlphaComponent(0.82)
+        if mode != .steering { knob.frame = CGRect(x: (bounds.width - Self.knobSize) / 2, y: (bounds.height - Self.knobSize) / 2, width: Self.knobSize, height: Self.knobSize) }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard touch == nil, let t = touches.first else { return }
+        touch = t
+        mode = .undecided
+        start = t.location(in: superview)
+        startCenter = center
+        holdTimer?.invalidate()
+        holdTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.mode == .undecided, self.touch != nil else { return }
+                self.mode = .moving
+                self.dragCenter = self.startCenter
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                UIView.animate(withDuration: 0.15) { self.transform = CGAffineTransform(scaleX: 1.1, y: 1.1) }
+            }
+        }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        guard let t = touch, touches.contains(t) else { return }
+        let p = t.location(in: superview)
+        let d = CGPoint(x: p.x - start.x, y: p.y - start.y)
+        if mode == .undecided, hypot(d.x, d.y) > 6 {
+            mode = .steering
+            holdTimer?.invalidate()
+        }
+        switch mode {
+        case .steering:
+            steer(t.location(in: self))
+        case .moving:
+            dragCenter = CGPoint(x: startCenter.x + d.x, y: startCenter.y + d.y)
+            owner?.setNeedsLayout()
+            owner?.layoutIfNeeded()
+        case .undecided:
+            break
+        }
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { finish(touches) }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { finish(touches) }
+
+    private func finish(_ touches: Set<UITouch>) {
+        guard let t = touch, touches.contains(t) else { return }
+        if mode == .moving, let c = dragCenter, let o = owner {
+            place = o.fraction(of: o.clamp(c, Self.size), Self.size)
+            DeskControlPlace.set(place, DeskControlPlace.stickKey)
+            dragCenter = nil
+            UIView.animate(withDuration: 0.15) { self.transform = .identity }
+            o.setNeedsLayout()
+            BureauHub.log("the touch stick: moved to \(String(format: "%.2f", place.x)), \(String(format: "%.2f", place.y))")
+        }
+        release()
+    }
+
+    /// The finger lifted or the stick hidden: back to the middle, and the game told.
+    func release() {
+        holdTimer?.invalidate()
+        touch = nil
+        let wasSteering = mode == .steering
+        mode = .undecided
+        UIView.animate(withDuration: 0.12) { self.setNeedsLayout(); self.layoutIfNeeded() }
+        if wasSteering || sent != .zero {
+            sent = .zero
+            BureauHub.shared.stick(0, 0)
+        }
+    }
+
+    /// The knob under the finger, within the base; the game gets the direction (y up) and how far.
+    private func steer(_ p: CGPoint) {
+        let r = (Self.size - Self.knobSize) / 2
+        var d = CGPoint(x: p.x - bounds.midX, y: p.y - bounds.midY)
+        let len = hypot(d.x, d.y)
+        if len > r { d = CGPoint(x: d.x / len * r, y: d.y / len * r) }
+        knob.center = CGPoint(x: bounds.midX + d.x, y: bounds.midY + d.y)
+        let v = CGPoint(x: d.x / r, y: -d.y / r)
+        if hypot(v.x - sent.x, v.y - sent.y) >= 0.03 {
+            if sent == .zero { BureauHub.log("the touch stick: steering") }
+            sent = v
+            BureauHub.shared.stick(v.x, v.y)
+        }
     }
 }
 

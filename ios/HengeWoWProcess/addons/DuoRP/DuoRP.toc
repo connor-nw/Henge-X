@@ -1,0 +1,9 @@
+## Interface: 120107
+## Title: DuoRP
+## Notes: Réglages de WoW sur l'iPhone Duo : chat en un tap, raccourcis manette ConsolePort.
+## Author: Connor
+## Version: 1.1
+## SavedVariables: DuoRPDB
+## OptionalDeps: ConsolePort
+
+DuoRP.lua

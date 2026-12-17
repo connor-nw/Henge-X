@@ -241,6 +241,74 @@ final class BureauHub {
         }
     }
 
+    // MARK: the game's keyboard and touch stick (World of Warcraft)
+
+    /// The game's text box with focus, in desk points, while it has one (the game's SPKeyboard addon says so).
+    private var gameBox: CGRect?
+    /// The phone's keyboard came up for that box: it goes when the box loses focus (Return sent the line, Escape).
+    private var keyboardForGame = false
+    /// The top of the phone's keyboard in the window's points while it's up (DeskControlView measures it).
+    var keyboardTop: CGFloat? {
+        didSet { if keyboardTop != oldValue { updateLift() } }
+    }
+    /// How far the desk goes up on the phone, so that the box the keyboard types in stays above the keyboard.
+    private(set) var lift: CGFloat = 0
+
+    func gameKeyboard(_ e: BureauEntry, _ f: CGRect?) {
+        guard let f else {
+            gameBox = nil
+            if keyboardForGame {
+                keyboardForGame = false
+                MacScreenHub.shared.view?.takeKeyboard(soft: false)
+                Self.log("World of Warcraft: no box has focus, the keyboard goes")
+            }
+            updateLift()
+            return
+        }
+        guard e === focused, !e.minimized else { return }
+        let c = e.content
+        gameBox = CGRect(x: c.minX + f.minX * c.width, y: c.minY + f.minY * c.height, width: f.width * c.width, height: f.height * c.height)
+        // A hardware keyboard types for itself.
+        if GCKeyboard.coalesced == nil {
+            keyboardForGame = true
+            MacScreenHub.shared.view?.takeKeyboard(soft: true)
+            Self.log("World of Warcraft: a box has focus, the keyboard comes")
+        }
+        updateLift()
+    }
+
+    private func updateLift() {
+        var l: CGFloat = 0
+        if !external, let box = gameBox, let top = keyboardTop, let v = view {
+            // Where the box is with the desk in its place (the window's rect counts the lift it has now).
+            let r = v.windowRect(fromDesk: box)
+            l = max(0, r.maxY + lift + 6 - top)
+        }
+        guard abs(l - lift) > 0.5 else { return }
+        lift = l
+        Self.log("the desk goes up \(Int(l)) pt above the keyboard")
+        // The window's content as a whole (the desk and the touches over it), by a transform: through SwiftUI (an
+        // offset, a state that changed) the desk was laid out again in the keyboard's smaller space, and shrank
+        // (17/12/2026). The desk's controls sit on the window itself and don't move.
+        if let root = MacScreenHub.shared.view?.window?.rootViewController?.view {
+            UIView.animate(withDuration: 0.25, delay: 0, options: [.beginFromCurrentState, .curveEaseOut]) {
+                root.transform = l > 0 ? CGAffineTransform(translationX: 0, y: -l) : .identity
+            }
+        }
+    }
+
+    /// The touch stick: on the phone, in touch mode, with the game in front and no gamepad (which moves it itself).
+    var wantsStick: Bool {
+        guard !external, let f = focused, f.kind == .wow, !f.minimized, f.process?.running == true else { return false }
+        return !UserDefaults.standard.bool(forKey: MacScreenUIView.trackpadKey) && GCController.controllers().isEmpty
+    }
+
+    /// The stick's position, x and y from -1 to 1 (y up), to the game's virtual gamepad.
+    func stick(_ x: CGFloat, _ y: CGFloat) {
+        guard let e = entries.first(where: { $0.kind == .wow }) else { return }
+        e.process?.send(String(format: "stick %.3f %.3f", x, y))
+    }
+
     enum ControlItem { case touch, mouse, exitFullScreen }
     var controlItems: [ControlItem] { [.touch, .mouse] + (chromeHidden ? [.exitFullScreen] : []) }
     private(set) var controlMenuOpen = false
@@ -1286,6 +1354,11 @@ final class BureauHub {
             p.onChange = { [weak self, weak e, weak p] in
                 guard let self, let e, let p else { return }
                 if !p.running && p.remote == nil { self.remove(e) } else { self.view?.update(e) }
+                NotificationCenter.default.post(name: Self.stateChanged, object: nil) // the touch stick
+            }
+            p.onKeyboard = { [weak self, weak e] box in
+                guard let self, let e else { return }
+                self.gameKeyboard(e, box)
             }
             e.process = p
             Self.log("opening World of Warcraft on the desk: window \(Int(g.width))x\(Int(g.height)) pt, game \(Int(e.gameSize.width))x\(Int(e.gameSize.height)) pt at 2x")
@@ -1659,6 +1732,9 @@ final class BureauUIView: UIView {
         hub.endBrowserEditing(except: nil)
         return web.hitTest(web.convert(windowPoint, from: nil), with: nil) ?? web
     }
+
+    /// A rectangle of the desk in the window's points.
+    func windowRect(fromDesk d: CGRect) -> CGRect { canvas.convert(rect(d), to: nil) }
 
     /// A distance on the desk (y up) in the window's points (y down).
     func windowDistance(_ d: CGPoint) -> CGPoint { CGPoint(x: d.x * k, y: -d.y * k) }

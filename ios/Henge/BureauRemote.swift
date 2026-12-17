@@ -16,6 +16,7 @@ import UIKit
 ///   GET  /screenshot[?scale=s]        the desk as a JPEG
 ///   POST /move?x=&y=                  the pointer
 ///   POST /click?x=&y=[&button=right][&count=2]
+///   POST /stick?x=&y=                 the touch stick's position to World of Warcraft (-1 to 1, y up)
 ///   GET  /phone                       the phone's whole window, its controls and iOS's menus included
 ///   POST /drag?x1=&y1=&x2=&y2=        the left button held from one point to the other
 ///   POST /scroll?x=&y=&dy=[&dx=]      points the content moves (positive dy: towards the bottom, showing what is above)
@@ -249,6 +250,11 @@ final class BureauRemote {
             let chars = [36: "\r", 48: "\t", 51: "\u{7f}", 53: "\u{1b}", 49: " "][Int(code)] ?? ""
             press(code, chars, flags)
             return .json(["ok": true])
+        case ("POST", "/stick"):
+            // The touch stick's position (x and y from -1 to 1, y up) as the stick sends it to the game.
+            guard let x = num("x"), let y = num("y") else { return .error(400, "x and y") }
+            hub.stick(x, y)
+            return .json(["ok": true, "shown": hub.wantsStick])
         case ("GET", "/phone"):
             // The phone's whole window as it shows, its own controls and iOS's menus included (Mac apps' hosted
             // pictures excepted: Henge X cannot draw them).
@@ -328,6 +334,7 @@ final class BureauRemote {
                 "front": orNull(hub.focused?.name), "pointer": [Int(hub.cursor.x), Int(h - hub.cursor.y)], "pointer shape": hub.pointerShape.rawValue,
                 "apps": apps, "dock": dock, "menu bar height": Int(BureauHub.menuHeight),
                 "downloads stack": hub.stackFrame().map { box($0) as Any } ?? NSNull(),
+                "touch stick": hub.wantsStick, "lift": Int(hub.lift),
                 "button": hub.controlButton.map { box($0) as Any } ?? NSNull(),
                 "button menu": hub.controlMenu().map { m in ["frame": box(m.panel), "items": hub.controlItems.map { "\($0)" }] as Any } ?? NSNull(),
                 "phone button (window)": hub.phoneButton.map { [Int($0.minX), Int($0.minY), Int($0.width), Int($0.height)] as Any } ?? NSNull()]

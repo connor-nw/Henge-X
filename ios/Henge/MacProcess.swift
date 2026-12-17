@@ -30,6 +30,8 @@ final class MacProcess: ObservableObject {
     private(set) var windows: [MacProcessWindow] = []
     /// The context arrived or the process ended: what shows it redraws.
     var onChange: (() -> Void)?
+    /// The game's text box with focus, in fractions of the game (origin bottom left), or nil when none has it.
+    var onKeyboard: ((CGRect?) -> Void)?
 
     private let appPath: String?
     private let screen: CGSize
@@ -287,6 +289,15 @@ final class MacProcess: ObservableObject {
                 MacProcessWindow(frame: CGRect(x: n[$0], y: n[$0 + 1], width: n[$0 + 2], height: n[$0 + 3]), titled: n[$0 + 4] != 0)
             }
             onChange?()
+        case "keyboard":
+            // One of the game's text boxes gained focus (its place, in fractions of the game, origin bottom left) or
+            // lost it: the desk's keyboard types for the game (World of Warcraft's SPKeyboard addon).
+            let n = rest.split(separator: " ").compactMap { Double($0) }
+            if n.first == 1, n.count >= 5 {
+                onKeyboard?(CGRect(x: n[1], y: n[2], width: n[3], height: n[4]))
+            } else {
+                onKeyboard?(nil)
+            }
         case "jit-request":
             // The process asks once nothing more waits on the person (the WoW process: after the sign-in).
             Self.log("JIT: the process asks for it")

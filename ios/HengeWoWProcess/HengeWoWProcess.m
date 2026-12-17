@@ -78,14 +78,15 @@ static NSDictionary *flavor_entry(NSString *flavor) {
 }
 
 /* Slashplayed's own addons into the game's folder before the client loads: launcher.m's sp_addons_place (spcdn.m
-   there), the iPhone's and iPad's set (SPMovie, SPKeyboard), from this extension's addons/. */
+   there), the iPhone's and iPad's set (SPMovie, SPKeyboard), from this extension's addons/; and DuoRP, Connor's own
+   for the iPhone (the chat's input bar shown, which a tap focuses: the keyboard follows, via SPKeyboard). */
 static void addons_place(NSString *flavor) {
     NSFileManager *fm = NSFileManager.defaultManager;
     NSString *addons = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"addons"];
     NSString *game = home_path([NSString stringWithFormat:@"Documents/_%@_", flavor]);
     NSMutableArray<NSString *> *written = [NSMutableArray array], *failed = [NSMutableArray array];
     NSUInteger same = 0;
-    for (NSString *name in @[@"SPMovie", @"SPKeyboard"])
+    for (NSString *name in @[@"SPMovie", @"SPKeyboard", @"DuoRP"])
         for (NSString *ext in @[@"toc", @"lua"]) {
             NSString *file = [NSString stringWithFormat:@"%@/%@.%@", name, name, ext];
             NSData *bytes = [NSData dataWithContentsOfFile:[addons stringByAppendingPathComponent:file]];
@@ -376,6 +377,37 @@ static void show_window(void *layer) {
 
 /* ---- input from Henge X ---- */
 
+/* The desk's touch stick (Henge X draws it over the game's window): a gamepad's left stick, which the game reads as
+   any gamepad's (it moves the character), through a virtual controller of this process with no interface of its own
+   (a hidden configuration, driven by setPosition:forDirectionPadElement:). Made at the stick's first use, so the game
+   and ConsolePort see no gamepad until then. x and y from -1 to 1, y up. */
+static GCVirtualController *g_stick;
+static void stick(double x, double y) {
+    if (!g_stick) {
+        GCVirtualControllerConfiguration *c = [GCVirtualControllerConfiguration new];
+        c.elements = [NSSet setWithObject:GCInputLeftThumbstick];
+        c.hidden = YES;
+        g_stick = [[GCVirtualController alloc] initWithConfiguration:c];
+        [g_stick connectWithReplyHandler:^(NSError *error) {
+            if (error) hpl_say(@"touch stick: no virtual gamepad (%@)", error.localizedDescription);
+            else hpl_say(@"touch stick: a virtual gamepad, %lu gamepads now", (unsigned long)GCController.controllers.count);
+        }];
+    }
+    [g_stick setPosition:CGPointMake(fmax(-1, fmin(1, x)), fmax(-1, fmin(1, y))) forDirectionPadElement:GCInputLeftThumbstick];
+}
+
+/* One of the game's text boxes gained or lost focus (the SPKeyboard addon, through libspAppKit): Henge X's keyboard
+   types for the game, so Henge X brings it up or puts it away. The box in fractions of the game, origin bottom left. */
+static void keyboard_focus(int has, double x, double y, double w, double h) {
+    hpl_send_line(has ? [NSString stringWithFormat:@"keyboard 1 %.4f %.4f %.4f %.4f", x, y, w, h] : @"keyboard 0");
+}
+
+static void want_keyboard(void) {
+    void (*set)(void (*)(int, double, double, double, double)) = appkit_symbol("sp_hosted_set_keyboard");
+    if (set) set(keyboard_focus);
+    else hpl_say(@"keyboard: this libspAppKit can't tell Henge X when a box has focus");
+}
+
 static void handle(NSArray<NSString *> *f) {
     NSString *cmd = f.firstObject;
     static void (*mouse)(int, double, double, int);
@@ -401,6 +433,9 @@ static void handle(NSArray<NSString *> *f) {
         double x = f[1].doubleValue, y = f[2].doubleValue, dx = f[3].doubleValue, dy = f[4].doubleValue;
         int phase = f[5].intValue;
         hpl_on_main(^{ scroll(x, y, dx, dy, phase); });
+    } else if ([cmd isEqualToString:@"stick"] && f.count >= 3) {
+        double x = f[1].doubleValue, y = f[2].doubleValue;
+        hpl_on_main(^{ stick(x, y); });
     } else if ([cmd isEqualToString:@"key"] && f.count >= 4 && key) {
         int down = f[1].intValue;
         unsigned short code = (unsigned short)f[2].intValue;
@@ -440,6 +475,7 @@ static void start_in_scene(NSString *flavor, NSString *client, NSString *name, i
         return;
     }
     begin(scene);
+    want_keyboard();
     hpl_status(@"");
 
     /* How the game signs in (splogin.m): the saved Battle.net sign-in, else its screen, once. */
@@ -565,6 +601,7 @@ static void run(NSDictionary *info) {
         void (*loading)(const char *) = appkit_symbol("sp_uikit_loading");
         if (begin) begin(width, height, show_window);
         else hpl_say(@"FAIL: libspAppKit has no hosted mode");
+        want_keyboard();
         if (loading) loading(name.UTF8String);
         hpl_status(@"");
         if (login && !sp_login_write(flavor, login)) hpl_say(@"sign-in: no login.txt: the game's own login screen");

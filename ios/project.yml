@@ -265,6 +265,7 @@ targets:
       - path: HengeWoWProcess
         excludes:
           - "Info.plist"
+          - "addons/**"  # copied by the script below, to addons/ in the bundle
       - path: HengeProcessLink
       - path: ../third_party/slashplayed/apps/client/spguest.c
       - path: ../third_party/slashplayed/apps/client/spguest_tlv.S
@@ -309,4 +310,7 @@ targets:
             mkdir -p "$OUT/addons/$a"
             cp -f "$SRCROOT/../third_party/slashplayed/addon/$a/$a.toc" "$SRCROOT/../third_party/slashplayed/addon/$a/$a.lua" "$OUT/addons/$a/"
           done
+          # Connor's own for the iPhone (the chat's input bar, ConsolePort's gamepad bindings).
+          mkdir -p "$OUT/addons/DuoRP"
+          cp -f "$SRCROOT/HengeWoWProcess/addons/DuoRP/DuoRP.toc" "$SRCROOT/HengeWoWProcess/addons/DuoRP/DuoRP.lua" "$OUT/addons/DuoRP/"
         basedOnDependencyAnalysis: false
