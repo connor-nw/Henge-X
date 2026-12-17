@@ -183,6 +183,109 @@ final class BureauHub {
     private var dockPressed: Int?
     private var wheel: CGFloat = 0
 
+    // MARK: the desk's button (keyboard, and its menu)
+
+    /// Posted when what the phone's button shows may have changed (the pointer's mode, a window full screen).
+    static let stateChanged = Notification.Name("HengeDeskStateChanged")
+    /// The phone's button, in its window's points (BureauScreen measures it): the pointer clicks it there too.
+    var phoneButton: CGRect? {
+        didSet { if phoneButton != oldValue { view?.controlChanged() } }
+    }
+    static let controlSize: CGFloat = 40
+    /// The button where the pointer clicks it: drawn by the desk on a display (bottom right), the phone's own on the
+    /// phone. A click opens or closes the keyboard; held half a second, or a right click, it opens its menu.
+    var controlButton: CGRect? {
+        if external {
+            let c = externalDrag ?? externalCenter(DeskControlPlace.get(DeskControlPlace.externalKey))
+            return CGRect(x: c.x - Self.controlSize / 2, y: c.y - Self.controlSize / 2, width: Self.controlSize, height: Self.controlSize)
+        }
+        guard let r = phoneButton, let v = view else { return nil }
+        return v.deskRect(fromWindow: r)
+    }
+    /// Where the button's centre may go on a display: the desk less its edges and the menu bar.
+    private var externalRange: CGRect {
+        let m = 14 + Self.controlSize / 2
+        return CGRect(x: m, y: m, width: max(0, size.width - 2 * m), height: max(0, size.height - Self.menuHeight - 2 * m))
+    }
+    /// Its centre from its fractions (y from the top, as on the phone).
+    private func externalCenter(_ f: CGPoint) -> CGPoint {
+        let r = externalRange
+        return CGPoint(x: r.minX + f.x * r.width, y: r.maxY - f.y * r.height)
+    }
+    private var externalDrag: CGPoint?
+    private var externalFrom: CGPoint = .zero
+    private var controlFrom: CGPoint = .zero
+    private var controlDragging = false
+
+    /// The pointer drags the button: the desk's own on a display, the phone's on the phone.
+    private func dragControl(by d: CGPoint) {
+        if external {
+            let r = externalRange
+            externalDrag = CGPoint(x: min(max(externalFrom.x + d.x, r.minX), r.maxX), y: min(max(externalFrom.y + d.y, r.minY), r.maxY))
+            view?.controlChanged()
+        } else if let v = view {
+            DeskControlView.shared?.drag(by: v.windowDistance(d))
+        }
+    }
+
+    private func endControlDrag() {
+        if external, let c = externalDrag {
+            let r = externalRange
+            let f = CGPoint(x: r.width > 0 ? (c.x - r.minX) / r.width : 1, y: r.height > 0 ? (r.maxY - c.y) / r.height : 1)
+            DeskControlPlace.set(f, DeskControlPlace.externalKey)
+            externalDrag = nil
+            view?.controlChanged()
+            Self.log("the desk's button: moved by the pointer to \(String(format: "%.2f", f.x)), \(String(format: "%.2f", f.y)) on the display")
+        } else {
+            DeskControlView.shared?.end(how: "the pointer")
+        }
+    }
+
+    enum ControlItem { case touch, mouse, exitFullScreen }
+    var controlItems: [ControlItem] { [.touch, .mouse] + (chromeHidden ? [.exitFullScreen] : []) }
+    private(set) var controlMenuOpen = false
+    private var controlDown = false, controlLong = false, controlSwallow = false
+
+    /// The menu above the button, and its rows from the top.
+    func controlMenu() -> (panel: CGRect, rows: [CGRect])? {
+        guard controlMenuOpen, let b = controlButton else { return nil }
+        let w: CGFloat = 240, rowH: CGFloat = 30, n = CGFloat(controlItems.count)
+        let h = n * rowH + 12, top = size.height - Self.menuHeight - 8
+        let y = b.maxY + 8 + h <= top ? b.maxY + 8 : max(8, b.minY - 8 - h)
+        // Its edge with the button's on the side the button is: right-aligned on the right half, left-aligned on the left.
+        let x = b.midX > size.width / 2 ? b.maxX - w : b.minX
+        let panel = CGRect(x: max(8, min(x, size.width - w - 8)), y: y, width: w, height: h)
+        let rows = controlItems.indices.map { CGRect(x: panel.minX + 6, y: panel.maxY - 6 - CGFloat($0 + 1) * rowH, width: w - 12, height: rowH) }
+        return (panel, rows)
+    }
+
+    private func openControlMenu() {
+        controlMenuOpen = true
+        Self.log("the desk's button: its menu")
+        view?.controlChanged()
+    }
+
+    private func closeControlMenu() {
+        guard controlMenuOpen else { return }
+        controlMenuOpen = false
+        view?.controlChanged()
+    }
+
+    func useControl(_ item: ControlItem) {
+        closeControlMenu()
+        switch item {
+        case .touch: BureauScreen.setPointer(false)
+        case .mouse: BureauScreen.setPointer(true)
+        case .exitFullScreen: exitFullScreen()
+        }
+    }
+
+    /// The front window out of full screen (the button's menu: in touch mode nothing else reaches its title bar).
+    func exitFullScreen() {
+        guard let f = focused, chromeHidden else { return }
+        toggleFullScreen(f, index: frontWindow(f))
+    }
+
     nonisolated static func log(_ message: String) { HengeLog.log("desk", message) }
 
     /// Every app's home on the desk (the app group's, so the apps' processes and Files share it): Downloads,
@@ -465,6 +568,37 @@ final class BureauHub {
 
     private func press(_ type: Int32, _ p: CGPoint, _ clicks: Int32, _ flags: UInt) {
         let at = "\(Int(p.x)),\(Int(p.y))", button = type == 1 ? "press" : type == 3 ? "right press" : "other press"
+        // The desk's button and its menu come before everything, full screen included.
+        if controlMenuOpen {
+            if let m = controlMenu(), m.panel.contains(p) {
+                controlSwallow = true
+                if let i = m.rows.firstIndex(where: { $0.contains(p) }) { useControl(controlItems[i]) }
+                return
+            }
+            closeControlMenu()
+            if controlButton?.contains(p) == true {
+                controlSwallow = true
+                return
+            }
+        }
+        if let c = controlButton, c.insetBy(dx: -4, dy: -4).contains(p) {
+            if type == 3 {
+                controlSwallow = true
+                openControlMenu()
+                return
+            }
+            controlDown = true
+            controlLong = false
+            controlDragging = false
+            controlFrom = p
+            if external, let c = controlButton { externalFrom = CGPoint(x: c.midX, y: c.midY) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let self, self.controlDown, !self.controlDragging else { return }
+                self.controlLong = true
+                self.openControlMenu()
+            }
+            return
+        }
         if stackOpen {
             if let f = stackFrame(), f.contains(p) {
                 if type == 1 { stackClick(at: p) }
@@ -535,6 +669,23 @@ final class BureauHub {
     }
 
     private func release(_ type: Int32, _ p: CGPoint, _ clicks: Int32, _ flags: UInt) {
+        if controlDown {
+            controlDown = false
+            if controlDragging {
+                controlDragging = false
+                endControlDrag()
+                return
+            }
+            if !controlLong {
+                Self.log("the desk's button: the keyboard")
+                MacScreenHub.shared.view?.toggleKeyboard()
+            }
+            return
+        }
+        if controlSwallow {
+            controlSwallow = false
+            return
+        }
         if let d = dockPressed {
             dockPressed = nil
             view?.pressDock(nil)
@@ -571,6 +722,17 @@ final class BureauHub {
     }
 
     private func move(_ type: Int32, _ p: CGPoint, _ clicks: Int32, _ flags: UInt) {
+        if controlDown {
+            let d = CGPoint(x: p.x - controlFrom.x, y: p.y - controlFrom.y)
+            if !controlDragging, !controlLong, hypot(d.x, d.y) > 6 {
+                // Only now: a click that doesn't move must leave the phone's button free to follow the keyboard
+                // (taken at the press, its place stayed where the keyboard had pushed it).
+                controlDragging = true
+                if !external { DeskControlView.shared?.begin() }
+            }
+            if controlDragging { dragControl(by: d) }
+            return
+        }
         if let m = moving {
             var o = CGPoint(x: m.origin.x + p.x - m.from.x, y: m.origin.y + p.y - m.from.y)
             let f = m.entry.frame
@@ -1498,6 +1660,94 @@ final class BureauUIView: UIView {
         return web.hitTest(web.convert(windowPoint, from: nil), with: nil) ?? web
     }
 
+    /// A distance on the desk (y up) in the window's points (y down).
+    func windowDistance(_ d: CGPoint) -> CGPoint { CGPoint(x: d.x * k, y: -d.y * k) }
+
+    /// A rectangle of the window (the phone's button) on the desk.
+    func deskRect(fromWindow r: CGRect) -> CGRect {
+        let c = canvas.convert(r, from: nil)
+        return CGRect(x: c.minX / k, y: hub.size.height - c.maxY / k, width: c.width / k, height: c.height / k)
+    }
+
+    private let controlView = UIVisualEffectView(effect: nil)
+    private let controlIcon = UIImageView()
+    private let controlMenuView = UIVisualEffectView(effect: nil)
+    private var controlRows: [UIView] = []
+
+    /// The desk's button (drawn on a display; the phone has its own) and its menu, where the hub has them.
+    func controlChanged() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        if controlView.superview == nil {
+            canvas.addSubview(controlView)
+            controlView.contentView.addSubview(controlIcon)
+            controlIcon.contentMode = .center
+            canvas.addSubview(controlMenuView)
+        }
+        canvas.bringSubviewToFront(controlView)
+        canvas.bringSubviewToFront(controlMenuView)
+        canvas.bringSubviewToFront(noteLabel)
+        let style: UIUserInterfaceStyle = DeskTheme.lightMode ? .light : .dark
+        controlView.isHidden = !hub.external || !hub.running
+        if hub.external, let b = hub.controlButton {
+            controlView.effect = DeskTheme.material()
+            controlView.overrideUserInterfaceStyle = style
+            controlView.frame = rect(b)
+            DeskTheme.round(controlView, controlView.bounds.height / 2)
+            controlIcon.frame = controlView.bounds
+            controlIcon.image = UIImage(systemName: "keyboard", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15 * k, weight: .medium))
+            controlIcon.tintColor = DeskTheme.lightMode ? UIColor(white: 0.15, alpha: 1) : .white
+        }
+        controlRows.forEach { $0.removeFromSuperview() }
+        controlRows = []
+        guard let m = hub.controlMenu() else {
+            controlMenuView.isHidden = true
+            return
+        }
+        controlMenuView.isHidden = false
+        controlMenuView.effect = DeskTheme.material()
+        controlMenuView.overrideUserInterfaceStyle = style
+        // A Mac's menus stay legible over anything (a video, a dark page): the glass gets a near-opaque backing.
+        controlMenuView.contentView.backgroundColor = DeskTheme.lightMode ? UIColor(white: 0.96, alpha: 0.86) : UIColor(white: 0.17, alpha: 0.86)
+        controlMenuView.frame = rect(m.panel)
+        DeskTheme.round(controlMenuView, 12 * k)
+        controlMenuView.layer.cornerRadius = 12 * k // the outline follows the glass's corners
+        controlMenuView.layer.cornerCurve = .continuous
+        controlMenuView.layer.borderWidth = max(0.5, 0.5 * k)
+        controlMenuView.layer.borderColor = (DeskTheme.lightMode ? UIColor(white: 0, alpha: 0.16) : UIColor(white: 1, alpha: 0.16)).cgColor
+        let ink = DeskTheme.lightMode ? UIColor(white: 0.1, alpha: 1) : UIColor.white
+        let pointer = UserDefaults.standard.bool(forKey: MacScreenUIView.trackpadKey)
+        for (i, item) in hub.controlItems.enumerated() where i < m.rows.count {
+            var f = rect(m.rows[i])
+            f.origin.x -= controlMenuView.frame.minX
+            f.origin.y -= controlMenuView.frame.minY
+            let row = UIView(frame: f)
+            let (title, symbol, checked): (String, String, Bool) = {
+                switch item {
+                case .touch: return (DeskText.t("Touch"), "hand.point.up.left", !pointer)
+                case .mouse: return (DeskText.t("Mouse"), "cursorarrow", pointer)
+                case .exitFullScreen: return (DeskText.t("Exit Full Screen"), "arrow.down.right.and.arrow.up.left", false)
+                }
+            }()
+            let check = UIImageView(image: checked ? UIImage(systemName: "checkmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 11 * k, weight: .semibold)) : nil)
+            check.tintColor = ink
+            check.contentMode = .center
+            check.frame = CGRect(x: 4 * k, y: 0, width: 18 * k, height: f.height)
+            let icon = UIImageView(image: UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 13 * k)))
+            icon.tintColor = ink
+            icon.contentMode = .center
+            icon.frame = CGRect(x: 24 * k, y: 0, width: 22 * k, height: f.height)
+            let label = UILabel(frame: CGRect(x: 52 * k, y: 0, width: f.width - 56 * k, height: f.height))
+            label.text = title
+            label.font = .systemFont(ofSize: 13.5 * k)
+            label.textColor = ink
+            for v in [check, icon, label] as [UIView] { row.addSubview(v) }
+            controlMenuView.contentView.addSubview(row)
+            controlRows.append(row)
+        }
+    }
+
     func browserChanged(_ e: BureauEntry) {
         ((e.view as? BureauWindowView)?.content as? BureauBrowserView)?.refresh()
         refreshBars()
@@ -1617,6 +1867,7 @@ final class BureauUIView: UIView {
     }
 
     func restack() {
+        NotificationCenter.default.post(name: BureauHub.stateChanged, object: nil) // the front window may be full screen
         for e in hub.entries { if let v = e.view { windows.bringSubviewToFront(v) } }
         for e in hub.entries {
             let id = ObjectIdentifier(e)
@@ -1634,6 +1885,8 @@ final class BureauUIView: UIView {
 
     /// Full screen came or went, or its title bar or the Dock shows or hides.
     func chromeChanged() {
+        NotificationCenter.default.post(name: BureauHub.stateChanged, object: nil)
+        controlChanged()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         menuBar.isHidden = hub.chromeHidden
@@ -1787,6 +2040,7 @@ final class BureauUIView: UIView {
         dockView.isHidden = hub.chromeHidden && !hub.dockShown
         dockItems.isHidden = dockView.isHidden
         placeStack()
+        controlChanged()
         noteLabel.font = .systemFont(ofSize: 14 * k, weight: .medium)
         noteLabel.inset = 10 * k
         arrow.transform = CATransform3DMakeScale(k, k, 1)
@@ -2811,15 +3065,7 @@ struct BureauScreen: View {
             if onPhone { BureauDisplayView(external: false).ignoresSafeArea() }
             if let desk {
                 MacScreenView(screen: desk).ignoresSafeArea()
-                HStack(spacing: 10) {
-                    Button {
-                        trackpad.toggle()
-                        MacScreenHub.shared.view?.trackpad = trackpad
-                        BureauHub.shared.view?.placeCursor()
-                    } label: { circle(trackpad ? "cursorarrow" : "hand.point.up.left") }
-                    Button { MacScreenHub.shared.view?.toggleKeyboard() } label: { circle("keyboard") }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(14)
+                DeskControlOverlay().ignoresSafeArea()
             }
         }
         .statusBarHidden()
@@ -2864,16 +3110,13 @@ struct BureauScreen: View {
         .onDisappear { stop() }
     }
 
-    /// The phone's buttons over the desk, in Liquid Glass (iOS 26; a dark disc before): the pointer's mode and the
-    /// keyboard only; Settings are in the Dock.
-    @ViewBuilder
-    private func circle(_ symbol: String) -> some View {
-        let glyph = Image(systemName: symbol).font(.system(size: 15, weight: .medium)).frame(width: 40, height: 40)
-        if #available(iOS 26.0, *) {
-            glyph.foregroundStyle(.primary).glassEffect(.regular.interactive(), in: .circle)
-        } else {
-            glyph.foregroundStyle(.white.opacity(0.9)).background(.black.opacity(0.45), in: Circle())
-        }
+    /// Touch or the pointer for the phone's fingers, from the button's menu (the phone's or the desk's).
+    static func setPointer(_ on: Bool) {
+        UserDefaults.standard.set(on, forKey: MacScreenUIView.trackpadKey)
+        MacScreenHub.shared.view?.trackpad = on
+        BureauHub.shared.view?.placeCursor()
+        BureauHub.log("input: \(on ? "pointer" : "touch"), from the button's menu")
+        NotificationCenter.default.post(name: BureauHub.stateChanged, object: nil)
     }
 
     private func start() async {

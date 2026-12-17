@@ -54,6 +54,11 @@ enum DeskText {
         "Untitled": ["Untitled", "Sans titre", "Ohne Titel", "Sin título", "Senza titolo", "Sem título", "名称未設定"],
         "OK": ["OK", "OK", "OK", "Aceptar", "OK", "OK", "OK"],
         "Done": ["Done", "OK", "Fertig", "OK", "Fine", "OK", "完了"],
+        // The desk's button's menu.
+        "Touch": ["Touch", "Tactile", "Berührung", "Táctil", "Tocco", "Toque", "タッチ"],
+        "Mouse": ["Mouse", "Souris", "Maus", "Ratón", "Mouse", "Mouse", "マウス"],
+        "Exit Full Screen": ["Exit Full Screen", "Quitter le mode plein écran", "Vollbildmodus beenden", "Salir de pantalla completa",
+                             "Esci da schermo intero", "Sair da Tela Cheia", "フルスクリーンを解除"],
         "browser.history": ["History", "Historique", "Verlauf", "Historial", "Cronologia", "Histórico", "履歴"],
         "browser.private": ["Private Browsing", "Navigation privée", "Privates Surfen", "Navegación privada",
                             "Navigazione privata", "Navegação Privada", "プライベートブラウズ"],

@@ -402,7 +402,16 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
 
     /// The keyboard button: the iOS keyboard comes up as the Mac's keyboard, or goes (the screen keeps the hardware
     /// keyboard either way).
-    private var softKeyboard = false
+    private var softKeyboard = false {
+        didSet {
+            if softKeyboard != oldValue { NotificationCenter.default.post(name: Self.softKeyboardChanged, object: self) }
+        }
+    }
+    /// The iOS keyboard is asked for (or put away): the desk's button follows it (DeskControl.swift).
+    static let softKeyboardChanged = Notification.Name("HengeSoftKeyboardChanged")
+    /// This view holds the keys with no keyboard drawn (its empty input view): whatever iOS says of a keyboard
+    /// frame, none covers the screen.
+    var keyboardHidden: Bool { isFirstResponder && !softKeyboard }
     private let noKeyboard = UIView(frame: .zero)
     override var inputView: UIView? { softKeyboard ? nil : noKeyboard }
 
@@ -435,7 +444,7 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private lazy var keyRow: UIHostingController<MacKeyRow> = {
         let host = UIHostingController(rootView: MacKeyRow(sticky: sticky, press: { [weak self] code, chars in
             self?.typeSpecial(code, chars)
-        }, hide: { [weak self] in self?.toggleKeyboard() }))
+        }))
         host.sizingOptions = []
         host.view.backgroundColor = .clear
         host.view.frame = CGRect(x: 0, y: 0, width: UIScreen.main.bounds.width, height: 50)
@@ -692,7 +701,6 @@ final class MacStickyKeys: ObservableObject {
 struct MacKeyRow: View {
     @ObservedObject var sticky: MacStickyKeys
     let press: (UInt16, String) -> Void
-    let hide: () -> Void
 
     var body: some View {
         HStack(spacing: 5) {
@@ -706,14 +714,6 @@ struct MacKeyRow: View {
             key("↑", 126, "\u{F700}")
             key("↓", 125, "\u{F701}")
             key("→", 124, "\u{F703}")
-            Button(action: hide) {
-                Image(systemName: "keyboard.chevron.compact.down")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Desk.text)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Desk.raised, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-            }
-            .accessibilityLabel("Hide keyboard")
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 5)

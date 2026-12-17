@@ -16,6 +16,7 @@ import UIKit
 ///   GET  /screenshot[?scale=s]        the desk as a JPEG
 ///   POST /move?x=&y=                  the pointer
 ///   POST /click?x=&y=[&button=right][&count=2]
+///   GET  /phone                       the phone's whole window, its controls and iOS's menus included
 ///   POST /drag?x1=&y1=&x2=&y2=        the left button held from one point to the other
 ///   POST /scroll?x=&y=&dy=[&dx=]      points the content moves (positive dy: towards the bottom, showing what is above)
 ///   POST /type                        the body, as typed text ("\n" is Return)
@@ -248,6 +249,19 @@ final class BureauRemote {
             let chars = [36: "\r", 48: "\t", 51: "\u{7f}", 53: "\u{1b}", 49: " "][Int(code)] ?? ""
             press(code, chars, flags)
             return .json(["ok": true])
+        case ("GET", "/phone"):
+            // The phone's whole window as it shows, its own controls and iOS's menus included (Mac apps' hosted
+            // pictures excepted: Henge X cannot draw them).
+            guard let w = MacScreenHub.shared.view?.window, let scene = w.windowScene else { return .error(409, "no window on the phone") }
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            let image = UIGraphicsImageRenderer(bounds: w.bounds, format: format).image { _ in
+                for win in scene.windows.sorted(by: { $0.windowLevel < $1.windowLevel }) where !win.isHidden {
+                    win.drawHierarchy(in: win.convert(win.bounds, to: w), afterScreenUpdates: false)
+                }
+            }
+            guard let jpeg = image.jpegData(compressionQuality: 0.8) else { return .error(409, "no picture of the phone") }
+            return Response(status: 200, type: "image/jpeg", body: jpeg)
         case ("POST", "/open"), ("POST", "/quit"):
             guard let name = r.query["name"], !name.isEmpty else { return .error(400, "name") }
             let ok = hub.useDockItem(named: name, quit: r.path == "/quit")
@@ -313,6 +327,9 @@ final class BureauRemote {
         return ["desk": [Int(hub.size.width), Int(hub.size.height)], "on": hub.external ? "external display" : "phone",
                 "front": orNull(hub.focused?.name), "pointer": [Int(hub.cursor.x), Int(h - hub.cursor.y)], "pointer shape": hub.pointerShape.rawValue,
                 "apps": apps, "dock": dock, "menu bar height": Int(BureauHub.menuHeight),
-                "downloads stack": hub.stackFrame().map { box($0) as Any } ?? NSNull()]
+                "downloads stack": hub.stackFrame().map { box($0) as Any } ?? NSNull(),
+                "button": hub.controlButton.map { box($0) as Any } ?? NSNull(),
+                "button menu": hub.controlMenu().map { m in ["frame": box(m.panel), "items": hub.controlItems.map { "\($0)" }] as Any } ?? NSNull(),
+                "phone button (window)": hub.phoneButton.map { [Int($0.minX), Int($0.minY), Int($0.width), Int($0.height)] as Any } ?? NSNull()]
     }
 }
