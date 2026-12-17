@@ -1,0 +1,197 @@
+import Foundation
+
+/// The desk's words in the language chosen in Settings › General (English by default, dates included): the menu bar,
+/// Files, the Downloads stack and Settings. Each line gives English, French, German, Spanish, Italian, Portuguese
+/// (Brazil) and Japanese, in the order of `languages`.
+enum DeskText {
+    static let languageKey = "henge.desk.language"
+
+    static let languages: [(id: String, name: String)] = [
+        ("en", "English"), ("fr", "Français"), ("de", "Deutsch"), ("es", "Español"), ("it", "Italiano"),
+        ("pt", "Português (Brasil)"), ("ja", "日本語"),
+    ]
+
+    static var language: String {
+        let id = UserDefaults.standard.string(forKey: languageKey) ?? "en"
+        return languages.contains { $0.id == id } ? id : "en"
+    }
+
+    static func setLanguage(_ id: String) {
+        UserDefaults.standard.set(id, forKey: languageKey)
+        HengeLog.log("desk", "language: \(id)")
+        NotificationCenter.default.post(name: DeskTheme.changed, object: nil)
+    }
+
+    /// Dates in the chosen language, with the phone's region's ways (24-hour clock, day before month…).
+    static var locale: Locale {
+        let region = Locale.current.region?.identifier ?? "US"
+        return Locale(identifier: (language == "pt" ? "pt" : language) + "_" + region)
+    }
+
+    static func t(_ key: String) -> String {
+        guard let line = table[key] else { return key }
+        let i = languages.firstIndex { $0.id == language } ?? 0
+        return i < line.count ? line[i] : line[0]
+    }
+
+    /// "3 items", "1 élément"…
+    static func items(_ n: Int) -> String {
+        n == 1 ? t("1 item") : t("%d items").replacingOccurrences(of: "%d", with: "\(n)")
+    }
+
+    private static let table: [String: [String]] = [
+        // The desk and Files.
+        "Files": ["Files", "Fichiers", "Dateien", "Archivos", "File", "Arquivos", "ファイル"],
+        "Settings": ["Settings", "Réglages", "Einstellungen", "Ajustes", "Impostazioni", "Ajustes", "設定"],
+        "Downloads": ["Downloads", "Téléchargements", "Downloads", "Descargas", "Download", "Downloads", "ダウンロード"],
+        "Desktop": ["Desktop", "Bureau", "Schreibtisch", "Escritorio", "Scrivania", "Mesa", "デスクトップ"],
+        "Documents": ["Documents", "Documents", "Dokumente", "Documentos", "Documenti", "Documentos", "書類"],
+        "Favorites": ["Favorites", "Favoris", "Favoriten", "Favoritos", "Preferiti", "Favoritos", "よく使う項目"],
+        "Name": ["Name", "Nom", "Name", "Nombre", "Nome", "Nome", "名前"],
+        "Size": ["Size", "Taille", "Größe", "Tamaño", "Dimensione", "Tamanho", "サイズ"],
+        "Date Modified": ["Date Modified", "Date de modification", "Änderungsdatum", "Fecha de modificación",
+                          "Data di modifica", "Data de Modificação", "変更日"],
+        "%d items": ["%d items", "%d éléments", "%d Objekte", "%d ítems", "%d elementi", "%d itens", "%d 項目"],
+        "1 item": ["1 item", "1 élément", "1 Objekt", "1 ítem", "1 elemento", "1 item", "1 項目"],
+        "This folder is empty": ["This folder is empty", "Ce dossier est vide", "Dieser Ordner ist leer",
+                                 "Esta carpeta está vacía", "Questa cartella è vuota", "Esta pasta está vazia",
+                                 "このフォルダは空です"],
+        "No items": ["No items", "Aucun élément", "Keine Objekte", "Ningún ítem", "Nessun elemento", "Nenhum item",
+                     "項目がありません"],
+        "Open in Files": ["Open in Files", "Ouvrir dans Fichiers", "In „Dateien“ öffnen", "Abrir en Archivos",
+                          "Apri in File", "Abrir no Arquivos", "“ファイル”で開く"],
+
+        // Settings' pages.
+        "General": ["General", "Général", "Allgemein", "General", "Generali", "Geral", "一般"],
+        "Appearance": ["Appearance", "Apparence", "Erscheinungsbild", "Apariencia", "Aspetto", "Aparência", "外観"],
+        "Wallpaper": ["Wallpaper", "Fond d’écran", "Hintergrundbild", "Fondo de pantalla", "Sfondo", "Papel de Parede",
+                      "壁紙"],
+        "Mac Apps": ["Mac Apps", "Apps Mac", "Mac-Apps", "Apps de Mac", "App Mac", "Apps do Mac", "Macアプリ"],
+        "JIT": ["JIT", "JIT", "JIT", "JIT", "JIT", "JIT", "JIT"],
+        "Memory": ["Memory", "Mémoire", "Speicher", "Memoria", "Memoria", "Memória", "メモリ"],
+        "Log": ["Log", "Journal", "Protokoll", "Registro", "Registro", "Registro", "ログ"],
+
+        // General.
+        "general.description": ["Manage the desk’s language and see information about Henge X and this iPhone.",
+                                "Gérez la langue du bureau et consultez les informations sur Henge X et cet iPhone.",
+                                "Verwalten Sie die Sprache des Schreibtischs und sehen Sie Informationen zu Henge X und diesem iPhone.",
+                                "Gestiona el idioma del escritorio y consulta información sobre Henge X y este iPhone.",
+                                "Gestisci la lingua della scrivania e consulta le informazioni su Henge X e su questo iPhone.",
+                                "Gerencie o idioma da mesa e veja informações sobre o Henge X e este iPhone.",
+                                "デスクトップの言語を管理し、Henge XとこのiPhoneの情報を確認します。"],
+        "Search": ["Search", "Rechercher", "Suchen", "Buscar", "Cerca", "Buscar", "検索"],
+        "About": ["About", "Informations", "Info", "Información", "Info", "Sobre", "情報"],
+        "Language & Region": ["Language & Region", "Langue et région", "Sprache & Region", "Idioma y región", "Lingua e regione",
+                              "Idioma e Região", "言語と地域"],
+        "language.note": ["The language of the desk, of its windows and of the menu bar’s date.",
+                          "La langue du bureau, de ses fenêtres et de la date de la barre des menus.",
+                          "Die Sprache des Schreibtischs, seiner Fenster und des Datums in der Menüleiste.",
+                          "El idioma del escritorio, de sus ventanas y de la fecha de la barra de menús.",
+                          "La lingua della scrivania, delle sue finestre e della data nella barra dei menu.",
+                          "O idioma da mesa, das suas janelas e da data na barra de menus.",
+                          "デスクトップ、ウインドウ、メニューバーの日付の言語です。"],
+        "Model": ["Model", "Modèle", "Modell", "Modelo", "Modello", "Modelo", "モデル"],
+        "Language": ["Language", "Langue", "Sprache", "Idioma", "Lingua", "Idioma", "言語"],
+
+        // Appearance.
+        "Appearance mode": ["Appearance", "Mode d’apparence", "Erscheinungsbild", "Apariencia", "Aspetto", "Aparência",
+                            "外観モード"],
+        "Light": ["Light", "Clair", "Hell", "Claro", "Chiaro", "Claro", "ライト"],
+        "Dark": ["Dark", "Sombre", "Dunkel", "Oscuro", "Scuro", "Escuro", "ダーク"],
+        "Auto": ["Auto", "Automatique", "Automatisch", "Automático", "Automatico", "Automático", "自動"],
+        "Liquid Glass": ["Liquid Glass", "Liquid Glass", "Liquid Glass", "Liquid Glass", "Liquid Glass", "Liquid Glass",
+                         "Liquid Glass"],
+        "Clear": ["Clear", "Transparent", "Klar", "Transparente", "Trasparente", "Transparente", "クリア"],
+        "Tinted": ["Tinted", "Teinté", "Getönt", "Tintado", "Colorato", "Colorido", "色付き"],
+        "glass.footnote": ["The Dock and the menus, from clear (the wallpaper shows through) to tinted (easiest to read).",
+                           "Le Dock et les menus, de transparent (le fond d’écran se voit au travers) à teinté (plus lisible).",
+                           "Dock und Menüs, von klar (das Hintergrundbild scheint durch) bis getönt (am besten lesbar).",
+                           "El Dock y los menús, de transparente (se ve el fondo de pantalla) a tintado (más legible).",
+                           "Il Dock e i menu, da trasparente (lo sfondo si vede attraverso) a colorato (più leggibile).",
+                           "O Dock e os menus, de transparente (o papel de parede aparece) a colorido (mais legível).",
+                           "Dockとメニューを、クリア（壁紙が透けて見える）から色付き（最も読みやすい）まで調整します。"],
+        "appearance.auto.note": ["Auto follows the iPhone.", "Automatique suit l’iPhone.", "Automatisch folgt dem iPhone.",
+                                 "Automático sigue al iPhone.", "Automatico segue l’iPhone.", "Automático segue o iPhone.",
+                                 "自動はiPhoneに合わせます。"],
+
+        // Wallpaper.
+        "iPhone": ["iPhone", "iPhone", "iPhone", "iPhone", "iPhone", "iPhone", "iPhone"],
+        "Henge X": ["Henge X", "Henge X", "Henge X", "Henge X", "Henge X", "Henge X", "Henge X"],
+        "Your Photos": ["Your Photos", "Vos photos", "Deine Fotos", "Tus fotos", "Le tue foto", "Suas Fotos", "あなたの写真"],
+        "Add Photo…": ["Add Photo…", "Ajouter une photo…", "Foto hinzufügen …", "Añadir foto…", "Aggiungi foto…",
+                       "Adicionar Foto…", "写真を追加…"],
+        "Photo": ["Photo", "Photo", "Foto", "Foto", "Foto", "Foto", "写真"],
+        "wallpaper.iphone.note": ["Light or dark with the appearance", "Clair ou sombre selon l’apparence",
+                                  "Hell oder dunkel je nach Erscheinungsbild", "Claro u oscuro según la apariencia",
+                                  "Chiaro o scuro in base all’aspetto", "Claro ou escuro conforme a aparência",
+                                  "外観に合わせてライトまたはダーク"],
+        "crepuscule": ["Dusk", "Crépuscule", "Dämmerung", "Crepúsculo", "Crepuscolo", "Crepúsculo", "薄暮"],
+        "nacre": ["Pearl", "Nacre", "Perlmutt", "Nácar", "Madreperla", "Madrepérola", "真珠"],
+        "lagon": ["Lagoon", "Lagon", "Lagune", "Laguna", "Laguna", "Lagoa", "ラグーン"],
+        "graphite": ["Graphite", "Graphite", "Graphit", "Grafito", "Grafite", "Grafite", "グラファイト"],
+        "aurore": ["Aurora", "Aurore", "Polarlicht", "Aurora", "Aurora", "Aurora", "オーロラ"],
+        "opens.iphone": ["Opens on the iPhone.", "S’ouvre sur l’iPhone.", "Öffnet sich auf dem iPhone.",
+                         "Se abre en el iPhone.", "Si apre sull’iPhone.", "Abre no iPhone.", "iPhoneで開きます。"],
+
+        // Mac Apps.
+        "Apps in the Dock": ["Apps in the Dock", "Apps dans le Dock", "Apps im Dock", "Apps en el Dock", "App nel Dock",
+                             "Apps no Dock", "Dock内のアプリ"],
+        "No Mac apps": ["No Mac apps", "Aucune app Mac", "Keine Mac-Apps", "No hay apps de Mac", "Nessuna app Mac",
+                        "Nenhum app do Mac", "Macアプリはありません"],
+        "apps.footnote": ["+ adds a .dmg or an .app from the iPhone; − removes the selected app.",
+                          "+ ajoute un .dmg ou une .app depuis l’iPhone ; − supprime l’app sélectionnée.",
+                          "+ fügt eine .dmg- oder .app-Datei vom iPhone hinzu, − entfernt die ausgewählte App.",
+                          "+ añade un .dmg o una .app desde el iPhone; − elimina la app seleccionada.",
+                          "+ aggiunge un .dmg o un’app .app dall’iPhone; − rimuove l’app selezionata.",
+                          "+ adiciona um .dmg ou um .app do iPhone; − remove o app selecionado.",
+                          "＋でiPhoneから.dmgまたは.appを追加し、−で選択したアプリを削除します。"],
+
+        // JIT.
+        "Pairing file": ["Pairing file", "Fichier d’appairage", "Kopplungsdatei", "Archivo de emparejamiento",
+                         "File di abbinamento", "Arquivo de emparelhamento", "ペアリングファイル"],
+        "Made on this iPhone": ["Made on this iPhone", "Créé sur cet iPhone", "Auf diesem iPhone erstellt",
+                                "Creado en este iPhone", "Creato su questo iPhone", "Criado neste iPhone",
+                                "このiPhoneで作成"],
+        "Imported": ["Imported", "Importé", "Importiert", "Importado", "Importato", "Importado", "読み込み済み"],
+        "None": ["None", "Aucun", "Keine", "Ninguno", "Nessuno", "Nenhum", "なし"],
+        "Set Up JIT…": ["Set Up JIT…", "Configurer le JIT…", "JIT einrichten …", "Configurar JIT…", "Configura JIT…",
+                        "Configurar JIT…", "JITを設定…"],
+        "jit.footnote": ["Helium, World of Warcraft and the other Mac apps turn on JIT in their own process with this pairing file, through LocalDevVPN.",
+                         "Helium, World of Warcraft et les autres apps Mac activent le JIT dans leur propre processus avec ce fichier d’appairage, via LocalDevVPN.",
+                         "Helium, World of Warcraft und die anderen Mac-Apps aktivieren JIT in ihrem eigenen Prozess mit dieser Kopplungsdatei, über LocalDevVPN.",
+                         "Helium, World of Warcraft y las demás apps de Mac activan JIT en su propio proceso con este archivo de emparejamiento, a través de LocalDevVPN.",
+                         "Helium, World of Warcraft e le altre app Mac attivano il JIT nel proprio processo con questo file di abbinamento, tramite LocalDevVPN.",
+                         "Helium, World of Warcraft e os outros apps do Mac ativam o JIT no próprio processo com este arquivo de emparelhamento, via LocalDevVPN.",
+                         "Helium、World of Warcraft、その他のMacアプリは、このペアリングファイルとLocalDevVPNを使って、それぞれのプロセスでJITを有効にします。"],
+
+        // Memory.
+        "Extended addressing": ["Extended addressing", "Adressage étendu", "Erweiterte Adressierung",
+                                "Direccionamiento ampliado", "Indirizzamento esteso", "Endereçamento estendido",
+                                "拡張アドレス指定"],
+        "Increased memory limit": ["Increased memory limit", "Limite de mémoire augmentée", "Erhöhtes Speicherlimit",
+                                   "Límite de memoria ampliado", "Limite di memoria aumentato",
+                                   "Limite de memória ampliado", "メモリ上限の引き上げ"],
+        "Memory limit": ["Memory limit", "Limite de mémoire", "Speicherlimit", "Límite de memoria", "Limite di memoria",
+                         "Limite de memória", "メモリ上限"],
+        "On": ["On", "Activé", "Ein", "Activado", "Attivo", "Ativado", "オン"],
+        "Off": ["Off", "Désactivé", "Aus", "Desactivado", "Disattivo", "Desativado", "オフ"],
+        "memory.footnote": ["What iOS gives Henge X and its apps’ processes.",
+                            "Ce qu’iOS accorde à Henge X et aux processus de ses apps.",
+                            "Was iOS Henge X und den Prozessen seiner Apps gewährt.",
+                            "Lo que iOS concede a Henge X y a los procesos de sus apps.",
+                            "Ciò che iOS concede a Henge X e ai processi delle sue app.",
+                            "O que o iOS concede ao Henge X e aos processos dos seus apps.",
+                            "iOSがHenge Xとそのアプリのプロセスに与えるもの。"],
+
+        // Log.
+        "Share henge.log…": ["Share henge.log…", "Partager henge.log…", "henge.log teilen …", "Compartir henge.log…",
+                             "Condividi henge.log…", "Compartilhar henge.log…", "henge.logを共有…"],
+        "log.footnote": ["The log of Henge X and its apps, to send when something goes wrong.",
+                         "Le journal de Henge X et de ses apps, à envoyer en cas de problème.",
+                         "Das Protokoll von Henge X und seinen Apps, zum Senden bei Problemen.",
+                         "El registro de Henge X y sus apps, para enviarlo si algo falla.",
+                         "Il registro di Henge X e delle sue app, da inviare in caso di problemi.",
+                         "O registro do Henge X e dos seus apps, para enviar quando algo der errado.",
+                         "Henge Xとそのアプリのログ。問題が起きたときに送信します。"],
+    ]
+}

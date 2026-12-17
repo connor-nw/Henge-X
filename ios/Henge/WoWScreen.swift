@@ -19,7 +19,7 @@ struct WoWScreen: View {
     @State private var started = false
     /// The game on the external display (decided when it starts), its size there in points.
     @State private var external: CGSize?
-    @State private var trackpad = UserDefaults.standard.object(forKey: MacScreenUIView.trackpadKey) as? Bool ?? true
+    @State private var trackpad = UserDefaults.standard.object(forKey: MacScreenUIView.trackpadKey) as? Bool ?? false
 
     var body: some View {
         ZStack(alignment: .topLeading) {

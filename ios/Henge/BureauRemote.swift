@@ -210,10 +210,11 @@ final class BureauRemote {
             guard let p = point() else { return .error(400, "x and y") }
             let right = r.query["button"] == "right"
             let count = max(1, min(Int(r.query["count"] ?? "1") ?? 1, 3))
-            hub.mouse(5, p.x, p.y, 0, 0)
+            let flags = UInt(r.query["flags"] ?? "0") ?? 0
+            hub.mouse(5, p.x, p.y, 0, flags)
             for n in 1...count {
-                hub.mouse(right ? 3 : 1, p.x, p.y, Int32(n), 0)
-                hub.mouse(right ? 4 : 2, p.x, p.y, Int32(n), 0)
+                hub.mouse(right ? 3 : 1, p.x, p.y, Int32(n), flags)
+                hub.mouse(right ? 4 : 2, p.x, p.y, Int32(n), flags)
             }
             return .json(["ok": true, "under": orNull(hub.entry(at: p)?.name)])
         case ("POST", "/drag"):
@@ -283,6 +284,10 @@ final class BureauRemote {
             case .wow:
                 a["kind"] = "game"
                 a["windows"] = [["frame": box(e.frame), "title bar": box(e.titleBar)]]
+            case .settings:
+                a["kind"] = "settings"
+                a["windows"] = [["frame": box(e.frame), "title bar": box(e.titleBar)]]
+                a["page"] = "\(hub.settings.page)"
             case .files:
                 a["kind"] = "files"
                 a["windows"] = [["frame": box(e.frame), "title bar": box(e.titleBar)]]
@@ -296,7 +301,8 @@ final class BureauRemote {
             ["name": item.name, "frame": i < layout.items.count ? box(layout.items[i]) : [], "running": hub.isRunning(item.key)]
         }
         return ["desk": [Int(hub.size.width), Int(hub.size.height)], "on": hub.external ? "external display" : "phone",
-                "front": orNull(hub.focused?.name), "pointer": [Int(hub.cursor.x), Int(h - hub.cursor.y)],
-                "apps": apps, "dock": dock, "menu bar height": Int(BureauHub.menuHeight)]
+                "front": orNull(hub.focused?.name), "pointer": [Int(hub.cursor.x), Int(h - hub.cursor.y)], "pointer shape": hub.pointerShape.rawValue,
+                "apps": apps, "dock": dock, "menu bar height": Int(BureauHub.menuHeight),
+                "downloads stack": hub.stackFrame().map { box($0) as Any } ?? NSNull()]
     }
 }

@@ -18,9 +18,10 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private var touchGestures: [UIGestureRecognizer] = []
     private var padGestures: [UIGestureRecognizer] = []
 
-    /// Trackpad mode (the default): fingers work the pointer as on a Mac's trackpad. Off: touch where to click.
+    /// Trackpad mode: fingers work the pointer as on a Mac's trackpad. Off (the default): touch where to click. The desk
+    /// sets it as it starts: touch on the phone, the trackpad with a display.
     static let trackpadKey = "henge.macapps.trackpad"
-    var trackpad = UserDefaults.standard.object(forKey: MacScreenUIView.trackpadKey) as? Bool ?? true {
+    var trackpad = UserDefaults.standard.object(forKey: MacScreenUIView.trackpadKey) as? Bool ?? false {
         didSet {
             UserDefaults.standard.set(trackpad, forKey: Self.trackpadKey)
             applyMode()
@@ -932,7 +933,7 @@ struct MacAppScreen: View {
     @State private var process: MacProcess?
     @State private var status = "Loading…"
     @State private var started = false
-    @State private var trackpad = UserDefaults.standard.object(forKey: MacScreenUIView.trackpadKey) as? Bool ?? true
+    @State private var trackpad = UserDefaults.standard.object(forKey: MacScreenUIView.trackpadKey) as? Bool ?? false
     /// What the pointer button just switched to, said for a moment: in touch mode one finger scrolls and the pointer
     /// only jumps where a tap lands, which reads as a pointer that stopped working (2026-12-14).
     @State private var modeHint: String?
@@ -940,10 +941,13 @@ struct MacAppScreen: View {
 
     /// The Mac's screen in points: the device's long side by short side, made a little larger than the device so
     /// a desktop app has room (it is shown scaled down to fit).
-    static func screenSize() -> CGSize {
-        let b = UIScreen.main.bounds.size
+    static func screenSize() -> CGSize { screenSize(for: UIScreen.main.bounds.size) }
+
+    /// A Mac screen for a view of this size: its shape, landscape, a little larger than its points on a phone's small
+    /// screen; as large as its points on a tablet-sized one (the Duo open: 951x669, 2026-12-17).
+    static func screenSize(for b: CGSize) -> CGSize {
         let long = max(b.width, b.height), short = min(b.width, b.height)
-        let zoom: CGFloat = UIDevice.current.userInterfaceIdiom == .pad ? 1.0 : 1.35
+        let zoom: CGFloat = UIDevice.current.userInterfaceIdiom == .pad || short >= 600 ? 1.0 : 1.35
         return CGSize(width: (long * zoom).rounded(), height: (short * zoom).rounded())
     }
 

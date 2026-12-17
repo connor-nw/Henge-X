@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import ImageIO
+import PhotosUI
 import QuartzCore
 import SwiftUI
+import GameController
 import UIKit
+import UniformTypeIdentifiers
 
 /// The desktop (experimental, 2026-12-14): Henge X's own desk on an external display, with several apps at once, a
 /// menu bar, a Dock and Files. Not macOS: the pieces used every day, drawn by Henge X.
@@ -21,7 +24,7 @@ import UIKit
 /// over the desk, clear, at the same place, so a finger in touch mode lands where it points.
 @MainActor
 final class BureauEntry {
-    enum Kind { case mac, wow, files }
+    enum Kind { case mac, wow, files, settings }
     let kind: Kind
     /// What the Dock knows it by: an app's path, "wow" or "files".
     let key: String
@@ -39,6 +42,10 @@ final class BureauEntry {
     /// Full screen for one of a Mac app's windows: which, and its frame before.
     var macFull: (index: Int, saved: CGRect)?
     var isFull: Bool { savedFrame != nil }
+    /// Zoomed by a double click on its title bar (a window Henge X draws): its frame before, to go back to.
+    var zoomSaved: CGRect?
+    /// The same for a Mac app's windows, by their index in the process's windows.
+    var macZoom: [Int: CGRect] = [:]
 
     init(_ kind: Kind, key: String, name: String) {
         self.kind = kind
@@ -46,15 +53,38 @@ final class BureauEntry {
         self.name = name
     }
 
+    /// The title bar's height: Files has a Mac's unified toolbar (its sidebar and tools in it), the game a title bar.
+    var barHeight: CGFloat {
+        kind == .files ? BureauFiles.toolbarHeight : kind == .settings ? BureauSettings.toolbarHeight : BureauHub.titleHeight
+    }
+
+    /// Files and Settings draw their toolbars themselves (a Mac's unified toolbar): their content is the whole window.
+    var unified: Bool { kind == .files || kind == .settings }
+
+    /// The name shown (the menu bar, the window list), in the desk's language.
+    var displayName: String {
+        switch kind {
+        case .files: return DeskText.t("Files")
+        case .settings: return DeskText.t("Settings")
+        default: return name
+        }
+    }
+
     /// Below the title bar (full screen: all of it; the title bar comes over it when the pointer goes to the top).
+    /// Files draws its toolbar itself, so its content is the whole window.
     var content: CGRect {
-        isFull ? frame : CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height - BureauHub.titleHeight)
+        isFull || unified ? frame : CGRect(x: frame.minX, y: frame.minY, width: frame.width, height: frame.height - barHeight)
     }
     var titleBar: CGRect {
-        CGRect(x: frame.minX, y: frame.maxY - BureauHub.titleHeight, width: frame.width, height: BureauHub.titleHeight)
+        CGRect(x: frame.minX, y: frame.maxY - barHeight, width: frame.width, height: barHeight)
     }
     var closeButton: CGRect { BureauHub.light(0, in: titleBar, spacing: 20) }
-    var backButton: CGRect { CGRect(x: frame.minX + 66, y: frame.maxY - 24, width: 24, height: 20) }
+    /// Files' back button, in its toolbar after the sidebar.
+    var backButton: CGRect {
+        CGRect(x: frame.minX + BureauFiles.sidebarWidth + 14, y: frame.maxY - 41, width: 34, height: 30)
+    }
+    /// Files' view switcher (icons, list), at the toolbar's right: a click there is Files' own.
+    var viewSwitch: CGRect { CGRect(x: frame.maxX - 84, y: frame.maxY - 41, width: 70, height: 30) }
 }
 
 struct BureauDockItem {
@@ -74,9 +104,11 @@ final class BureauHub {
     /// The title bar the desk draws over each of a Mac app's own windows (the app draws none of its own here: Helium's
     /// window had nothing to move it by, 2026-12-15). The app's windows stay below the menu bar with room for it.
     static let macBar: CGFloat = 24
-    static let dockIcon: CGFloat = 52
-    static let dockPad: CGFloat = 10
-    static let dockGap: CGFloat = 12
+    /// The Dock's tiles touch, as a Mac's: a Mac icon's own margin (about a tenth of it) spaces them, and the glass
+    /// keeps as close round them.
+    static let dockIcon: CGFloat = 56
+    static let dockPad: CGFloat = 7
+    static let dockGap: CGFloat = 2
     static let dockBottom: CGFloat = 8
     /// What the Dock keeps at the bottom: windows stay above it.
     static var dockReserve: CGFloat { dockBottom + dockIcon + 2 * dockPad + 6 }
@@ -88,12 +120,16 @@ final class BureauHub {
     private(set) var size = CGSize(width: 2560, height: 1440)
     /// The pixels the apps draw per point of the desk.
     private(set) var pixelScale: CGFloat = 1.5
+    /// On the phone, how far the menu bar's ends keep from the screen's rounded corners (desk points); none on a
+    /// display, whose corners are square.
+    private(set) var cornerMargin: CGFloat = 0
     /// Back to front.
     private(set) var entries: [BureauEntry] = []
     private(set) var focused: BureauEntry?
     private(set) var cursor = CGPoint(x: 1280, y: 720)
     private(set) var dock: [BureauDockItem] = []
     let files = BureauFiles()
+    let settings = BureauSettings()
     private(set) var running = false
     /// A press's app, which gets the drag and the release wherever the pointer goes.
     private var captured: BureauEntry?
@@ -154,6 +190,8 @@ final class BureauHub {
     /// Posted when the desk should move: an external display came while it was on the phone, or the display it was on
     /// went. BureauScreen ends the session and starts it again where it now belongs.
     static let displayChanged = Notification.Name("HengeDeskDisplayChanged")
+    /// Something Settings asks of the iPhone itself ("photo", "app", "jit", "log"): BureauScreen shows it there.
+    static let phoneAction = Notification.Name("HengeDeskPhoneAction")
     /// An external display's view that came while the desk was on the phone: it takes the desk once the phone's goes.
     private weak var waiting: BureauUIView?
 
@@ -178,11 +216,22 @@ final class BureauHub {
             size = CGSize(width: (max(px.width, px.height) / Self.scale).rounded(),
                           height: (min(px.width, px.height) / Self.scale).rounded())
             pixelScale = Self.scale
+            cornerMargin = 0
             Self.log("display \(Int(px.width))x\(Int(px.height)) px: desk \(Int(size.width))x\(Int(size.height)) pt at \(Self.scale)x")
         } else {
-            size = MacAppScreen.screenSize()
+            // The window's shape, not UIScreen.main's (which can differ from what the scene shows): the desk fills the
+            // phone's screen, with no bands.
+            let window = v.window?.bounds.size ?? .zero
+            size = MacAppScreen.screenSize(for: window.width > 0 && window.height > 0 ? window : UIScreen.main.bounds.size)
             pixelScale = min(UIScreen.main.scale, 2) // the apps draw in software: 2x at most
-            Self.log("no external display: the desk on the phone, \(Int(size.width))x\(Int(size.height)) pt at \(pixelScale)x")
+            // The screen's corner radius (iOS keeps it private; a phone's usual one without it), in desk points: the menu
+            // bar's text, 5 points down, clears the curve with 6 to spare.
+            let radius = (screen.value(forKey: "_displayCornerRadius") as? CGFloat).flatMap { $0 > 0 ? $0 : nil } ?? 44
+            let r = radius * size.width / max(window.width, 1), top: CGFloat = 5
+            cornerMargin = (r - (max(0, r * r - (r - top) * (r - top))).squareRoot() + 6).rounded()
+            Self.log("no external display: the desk on the phone, \(Int(size.width))x\(Int(size.height)) pt at \(pixelScale)x"
+                     + " (window \(Int(window.width))x\(Int(window.height)), screen \(Int(UIScreen.main.bounds.width))x\(Int(UIScreen.main.bounds.height)),"
+                     + " corners \(Int(radius)) pt: menu bar \(Int(cornerMargin)) pt in)")
         }
         cursor = CGPoint(x: size.width / 2, y: size.height / 2)
         v.rebuild()
@@ -216,6 +265,7 @@ final class BureauHub {
         dock = makeDock()
         files.setUp()
         files.onChange = { [weak self] in self?.view?.filesChanged() }
+        settings.onChange = { [weak self] in self?.view?.settingsChanged() }
         Self.log("desktop up: \(dock.count) items in the Dock (\(dock.map(\.name).joined(separator: ", ")))")
         view?.rebuild()
         BureauRemote.shared.start()
@@ -250,14 +300,16 @@ final class BureauHub {
             items.append(BureauDockItem(key: app.url.path, name: app.name, app: app))
         }
         if WoWFiles.home != nil { items.append(BureauDockItem(key: "wow", name: "World of Warcraft", app: nil)) }
+        items.append(BureauDockItem(key: "settings", name: "Settings", app: nil))
         items.append(BureauDockItem(key: "downloads", name: "Downloads", app: nil))
         return items
     }
 
-    /// What the processes are doing while they start or when something went wrong, for the note over the Dock.
+    /// What went wrong with an app, for the note over the Dock. An app being launched says nothing there: its Dock
+    /// icon jumps, as on a Mac (its steps, which end with "…", stay in the log).
     var note: String {
         entries.compactMap { e in
-            guard let s = e.process?.status, !s.isEmpty else { return nil }
+            guard let s = e.process?.status, !s.isEmpty, !s.hasSuffix("…") else { return nil }
             return "\(e.name): \(s)"
         }.joined(separator: "   ")
     }
@@ -284,6 +336,80 @@ final class BureauHub {
             x += icon + gap
         }
         return (frame, rects, separator)
+    }
+
+    // MARK: the Downloads stack
+
+    /// The Downloads stack's grid, open above its Dock icon as a Mac's Dock shows a stack: the newest items first.
+    private(set) var stackOpen = false
+    private(set) var stackItems: [BureauFiles.Item] = []
+    static let stackCell = CGSize(width: 96, height: 94)
+    static let stackHeader: CGFloat = 38
+    static let stackFooter: CGFloat = 48
+    static let stackPad: CGFloat = 14
+    static let stackMax = 16
+
+    var downloads: URL? { Self.home?.appendingPathComponent("Downloads") }
+
+    /// What is in Downloads, the newest first.
+    func recentDownloads() -> [BureauFiles.Item] {
+        guard let d = downloads else { return [] }
+        return BureauFiles.items(in: d).sorted { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
+    }
+
+    var stackGrid: (cols: Int, rows: Int) {
+        let n = min(stackItems.count, Self.stackMax), cols = max(3, min(4, n))
+        return (cols, max(1, (n + cols - 1) / cols))
+    }
+
+    /// The open grid on the desk (origin at the bottom left), above the Downloads icon.
+    func stackFrame() -> CGRect? {
+        guard stackOpen, let i = dock.firstIndex(where: { $0.key == "downloads" }) else { return nil }
+        let layout = dockLayout(), grid = stackGrid
+        guard i < layout.items.count else { return nil }
+        let w = CGFloat(grid.cols) * Self.stackCell.width + 2 * Self.stackPad
+        let h = Self.stackHeader + CGFloat(grid.rows) * Self.stackCell.height + Self.stackFooter
+        let x = min(max(layout.items[i].midX - w / 2, 10), size.width - w - 10)
+        return CGRect(x: x.rounded(), y: layout.frame.maxY + 10, width: w, height: h)
+    }
+
+    /// The grid's "Open in Files" button, from the grid's top left.
+    static func stackButton(in size: CGSize) -> CGRect {
+        CGRect(x: ((size.width - 150) / 2).rounded(), y: size.height - stackFooter + 8, width: 150, height: 30)
+    }
+
+    private func toggleStack() {
+        stackOpen.toggle()
+        stackItems = stackOpen ? Array(recentDownloads().prefix(Self.stackMax)) : []
+        Self.log(stackOpen ? "Downloads stack: open, \(stackItems.count) items" : "Downloads stack: closed")
+        view?.stackChanged()
+    }
+
+    private func closeStack() {
+        guard stackOpen else { return }
+        stackOpen = false
+        stackItems = []
+        view?.stackChanged()
+    }
+
+    /// A click in the open grid: an item shows in Files, selected; the button opens Downloads in Files.
+    private func stackClick(at p: CGPoint) {
+        guard let f = stackFrame() else { return }
+        let local = CGPoint(x: p.x - f.minX, y: f.maxY - p.y), items = stackItems, cols = stackGrid.cols
+        if Self.stackButton(in: f.size).insetBy(dx: -4, dy: -4).contains(local) {
+            closeStack()
+            if let d = downloads { files.go(d) }
+            showFiles()
+            return
+        }
+        let x = local.x - Self.stackPad, y = local.y - Self.stackHeader
+        guard x >= 0, y >= 0, Int(x / Self.stackCell.width) < cols else { return }
+        let i = Int(y / Self.stackCell.height) * cols + Int(x / Self.stackCell.width)
+        guard i < items.count else { return }
+        closeStack()
+        Self.log("Downloads stack: \(items[i].name)")
+        files.reveal(items[i].url)
+        showFiles()
     }
 
     private func dockIndex(at p: CGPoint) -> Int? {
@@ -327,9 +453,23 @@ final class BureauHub {
 
     private func press(_ type: Int32, _ p: CGPoint, _ clicks: Int32, _ flags: UInt) {
         let at = "\(Int(p.x)),\(Int(p.y))", button = type == 1 ? "press" : type == 3 ? "right press" : "other press"
+        if stackOpen {
+            if let f = stackFrame(), f.contains(p) {
+                if type == 1 { stackClick(at: p) }
+                return
+            }
+            closeStack()
+            // Its own Dock icon only closes it, as on a Mac.
+            if dockVisible, let i = dockIndex(at: p), dock[i].key == "downloads" { return }
+        }
         if dockVisible, let i = dockIndex(at: p) {
             Self.log("\(button) at \(at): the Dock's \(dock[i].name)")
-            if type == 1 { dockPressed = i } else if type == 3 { quit(dockItem: i) }
+            if type == 1 {
+                dockPressed = i
+                view?.pressDock(i)
+            } else if type == 3 {
+                quit(dockItem: i)
+            }
             return
         }
         if !chromeHidden && p.y >= size.height - Self.menuHeight { Self.log("\(button) at \(at): the menu bar"); return }
@@ -348,14 +488,21 @@ final class BureauHub {
                 } else {
                     close(e)
                 }
-            case 1: minimize(e)
+            case 1:
+                view?.slowMotion = flags & (1 << 17) != 0 // Shift: slow motion, as on a Mac
+                minimize(e)
+                view?.slowMotion = false
             default: toggleFullScreen(e, index: h.index)
             }
         case .back:
             if type == 1 { files.up() }
         case .titleBar:
-            Self.log("\(button) at \(at): \(e.name)'s title bar")
+            Self.log("\(button) at \(at): \(e.name)'s title bar\(clicks >= 2 ? " (double click)" : "")")
             guard type == 1, !e.isFull, e.macFull?.index != h.index || h.index == nil else { return }
+            if clicks >= 2 {
+                toggleZoom(e, index: h.index)
+                return
+            }
             if let i = h.index, let w = e.process?.windows[safe: i] {
                 movingMac = (e, i, p, w.frame.origin)
             } else {
@@ -376,7 +523,10 @@ final class BureauHub {
     private func release(_ type: Int32, _ p: CGPoint, _ clicks: Int32, _ flags: UInt) {
         if let d = dockPressed {
             dockPressed = nil
+            view?.pressDock(nil)
+            view?.slowMotion = flags & (1 << 17) != 0
             if dockIndex(at: p) == d { open(dockItem: d) }
+            view?.slowMotion = false
             return
         }
         if let m = moving {
@@ -459,7 +609,7 @@ final class BureauHub {
             deliver(c, type, p, clicks, flags)
             return
         }
-        if let h = hit(at: p), case .content = h.part, h.entry.kind != .files {
+        if let h = hit(at: p), case .content = h.part, !h.entry.unified {
             deliver(h.entry, 5, p, 0, flags)
         }
     }
@@ -474,10 +624,12 @@ final class BureauHub {
         case .wow:
             let l = local(e, p)
             e.process?.send("scroll \(l.x) \(l.y) \(dx) \(dy) \(phase)")
+        case .settings:
+            settings.scroll(by: -CGFloat(dy), visible: e.content.height - BureauSettings.toolbarHeight)
         case .files:
             // The content follows the fingers: moving it down shows the rows above.
             wheel += CGFloat(dy)
-            let row = BureauFiles.rowHeight
+            let row = files.scrollStep
             while wheel >= row { wheel -= row; files.scroll(by: -1) }
             while wheel <= -row { wheel += row; files.scroll(by: 1) }
         }
@@ -489,7 +641,11 @@ final class BureauHub {
             if down, let e = focused, !e.minimized { toggleFullScreen(e, index: frontWindow(e)) }
             return
         }
-        guard let e = focused, e.kind != .files, !e.minimized else { return }
+        if let e = focused, e.kind == .settings, !e.minimized {
+            settings.key(down, code: code, chars: chars)
+            return
+        }
+        guard let e = focused, !e.unified, !e.minimized else { return }
         let hex = chars.utf8.map { String(format: "%02x", $0) }.joined()
         e.process?.send("key \(down ? 1 : 0) \(code) \(flags) \(hex)")
     }
@@ -510,7 +666,10 @@ final class BureauHub {
         case .files:
             guard type == 1 else { return }
             let c = e.content
-            files.click(at: CGPoint(x: p.x - c.minX, y: c.maxY - p.y), height: c.height, double: clicks >= 2)
+            files.click(at: CGPoint(x: p.x - c.minX, y: c.maxY - p.y), size: c.size, double: clicks >= 2)
+        case .settings:
+            let c = e.content
+            settings.mouse(type, at: CGPoint(x: p.x - c.minX, y: c.maxY - p.y), size: c.size)
         }
     }
 
@@ -552,7 +711,7 @@ final class BureauHub {
     func hit(at p: CGPoint) -> Hit? {
         for e in entries.reversed() where !e.minimized {
             switch e.kind {
-            case .wow, .files:
+            case .wow, .files, .settings:
                 let back = e.kind == .files ? e.backButton : nil
                 if e.isFull {
                     if revealed === e, e.titleBar.contains(p) {
@@ -560,6 +719,13 @@ final class BureauHub {
                     }
                     if e.frame.contains(p) { return Hit(entry: e, index: nil, part: .content) }
                     continue
+                }
+                if e.kind == .files, e.viewSwitch.contains(p) { return Hit(entry: e, index: nil, part: .content) }
+                // Settings' back and forward, in its toolbar, are its own.
+                if e.kind == .settings, !e.isFull,
+                   BureauSettings.backButton().union(BureauSettings.forwardButton())
+                       .contains(CGPoint(x: p.x - e.frame.minX, y: e.frame.maxY - p.y)) {
+                    return Hit(entry: e, index: nil, part: .content)
                 }
                 if e.titleBar.contains(p) { return Hit(entry: e, index: nil, part: barPart(e.titleBar, p, spacing: 20, back: back)) }
                 let edge = edges(of: e.frame, at: p)
@@ -617,9 +783,64 @@ final class BureauHub {
 
     /// Full screen on or off: a window Henge X draws fills the desk (the game drawn at the new size); a Mac app's window
     /// is given the whole desk by its process, past the menu bar and Dock it otherwise stays clear of.
+    /// A double click on a title bar, as on a Mac: the window takes the whole desk between the menu bar and the Dock
+    /// (it is not full screen: both stay), and another double click gives it back the frame it had. A window moved or
+    /// resized since it was zoomed is zoomed again.
+    func toggleZoom(_ e: BureauEntry, index: Int?) {
+        func near(_ a: CGRect, _ b: CGRect) -> Bool {
+            abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 3 && abs(a.width - b.width) < 3 && abs(a.height - b.height) < 3
+        }
+        switch e.kind {
+        case .wow, .files, .settings:
+            let zoomed = CGRect(x: 0, y: Self.dockReserve, width: size.width, height: size.height - Self.menuHeight - Self.dockReserve)
+            if let saved = e.zoomSaved, near(e.frame, zoomed) {
+                e.frame = saved
+                e.zoomSaved = nil
+            } else {
+                e.zoomSaved = e.frame
+                e.frame = zoomed
+            }
+            if e.kind == .wow { gameFitsWindow(e) }
+            view?.layout(e, animated: true)
+            Self.log("\(e.name): zoom \(e.zoomSaved != nil ? "on" : "off"), \(Int(e.frame.width))x\(Int(e.frame.height))")
+        case .mac:
+            guard let i = index, let w = e.process?.windows[safe: i] else { return }
+            let zoomed = CGRect(x: 0, y: Self.dockReserve, width: size.width,
+                                height: size.height - Self.menuHeight - Self.macBar - Self.dockReserve)
+            let to: CGRect
+            if let saved = e.macZoom[i], near(w.frame, zoomed) {
+                to = saved
+                e.macZoom[i] = nil
+            } else {
+                e.macZoom[i] = w.frame
+                to = zoomed
+            }
+            e.process?.setWindowFrame(i, to, free: false, send: true)
+            view?.update(e)
+            Self.log("\(e.name): window \(i) zoom \(e.macZoom[i] != nil ? "on" : "off"), \(Int(to.width))x\(Int(to.height))")
+        }
+    }
+
+    /// The pointer's shape: the arrow, or a Mac's resize arrows over an edge a window is resized by (and while it is).
+    enum PointerShape: String { case arrow, horizontal, vertical, diagonalUp, diagonalDown }
+
+    var pointerShape: PointerShape {
+        let edges: Edges
+        if let r = resizing {
+            edges = r.edges
+        } else if moving == nil, movingMac == nil, captured == nil, let h = hit(at: cursor), case .resize(let e) = h.part {
+            edges = e
+        } else {
+            return .arrow
+        }
+        let sideways = edges.contains(.left) || edges.contains(.right), down = edges.contains(.bottom)
+        if sideways && down { return edges.contains(.left) ? .diagonalUp : .diagonalDown } // a bottom corner
+        return down ? .vertical : .horizontal
+    }
+
     func toggleFullScreen(_ e: BureauEntry, index: Int?) {
         switch e.kind {
-        case .wow, .files:
+        case .wow, .files, .settings:
             if let saved = e.savedFrame {
                 e.frame = saved
                 e.savedFrame = nil
@@ -628,7 +849,7 @@ final class BureauHub {
                 e.frame = CGRect(origin: .zero, size: size)
             }
             if e.kind == .wow { gameFitsWindow(e) }
-            view?.layout(e)
+            view?.layout(e, animated: true)
             Self.log("\(e.name): full screen \(e.isFull ? "on" : "off")")
         case .mac:
             if let full = e.macFull {
@@ -727,8 +948,11 @@ final class BureauHub {
         guard i < dock.count else { return }
         let item = dock[i]
         if item.key == "downloads" {
-            if let d = Self.home?.appendingPathComponent("Downloads") { files.go(d) }
-            showFiles()
+            toggleStack()
+            return
+        }
+        if item.key == "settings" {
+            showSettings()
             return
         }
         if let e = entries.first(where: { $0.key == item.key }) {
@@ -736,10 +960,31 @@ final class BureauHub {
             return
         }
         switch item.key {
-        case "files": showFiles()
-        case "wow": openWoW()
-        default: if let app = item.app { open(app) }
+        case "files":
+            showFiles()
+            view?.bounceOnce(item.key)
+        case "wow":
+            openWoW()
+            view?.bounce(item.key)
+        default:
+            if let app = item.app {
+                open(app)
+                view?.bounce(item.key)
+            }
         }
+    }
+
+    /// Settings, a window of the desk laid out as macOS's System Settings.
+    private func showSettings() {
+        if let e = entries.first(where: { $0.kind == .settings }) {
+            focus(e)
+            return
+        }
+        view?.bounceOnce("settings")
+        let e = BureauEntry(.settings, key: "settings", name: "Settings")
+        let w: CGFloat = min(860, size.width - 40), h: CGFloat = min(580, size.height - Self.menuHeight - Self.dockReserve - 16)
+        e.frame = CGRect(x: ((size.width - w) / 2).rounded(), y: (size.height - Self.menuHeight - 8 - h).rounded(), width: w, height: h)
+        add(e)
     }
 
     private func showFiles() {
@@ -748,7 +993,7 @@ final class BureauHub {
             return
         }
         let e = BureauEntry(.files, key: "files", name: "Files")
-        let w: CGFloat = min(960, size.width - 80), h: CGFloat = min(600, size.height - Self.menuHeight - Self.dockReserve - 40)
+        let w: CGFloat = min(980, size.width - 60), h: CGFloat = min(620, size.height - Self.menuHeight - Self.dockReserve - 30)
         e.frame = CGRect(x: min(120, (size.width - w) / 2).rounded(), y: (size.height - Self.menuHeight - 20 - h).rounded(),
                          width: w, height: h)
         add(e)
@@ -829,34 +1074,64 @@ final class BureauFiles {
         let date: Date?
     }
 
+    /// The Finder's layout (2026-12-17): a toolbar the width of the window (the traffic lights over the sidebar, then
+    /// back, the folder's name and the view switcher), the sidebar the full height, a path bar at the bottom.
+    static let toolbarHeight: CGFloat = 52
+    static let sidebarWidth: CGFloat = 200
+    static let pathBarHeight: CGFloat = 26
+    /// The sidebar's places, under their "Favorites" heading.
+    static let placesTop: CGFloat = 84
+    static let placeHeight: CGFloat = 30
+    /// The list's rows, under their heading.
     static let rowHeight: CGFloat = 26
     static let headerHeight: CGFloat = 26
-    static let sidebarWidth: CGFloat = 190
-    static let placeHeight: CGFloat = 30
+    /// The icons' cells, from the content's top left.
+    static let cell = CGSize(width: 108, height: 104)
+    static let gridInset = CGPoint(x: 16, y: 14)
+
+    enum ViewMode: String { case icons, list }
+    private static let viewModeKey = "henge.files.viewMode"
 
     private(set) var places: [Place] = []
     private(set) var folder: URL?
     private(set) var items: [Item] = []
     private(set) var selected: Int?
+    /// The first row shown: an item in the list, a row of icons in the icon view.
     private(set) var first = 0
+    private(set) var viewMode = ViewMode(rawValue: UserDefaults.standard.string(forKey: BureauFiles.viewModeKey) ?? "") ?? .icons
+    /// Icons per row, as Files' view last drew them (for scrolling).
+    var columns = 1
     var onChange: (() -> Void)?
+
+    /// What a scroll moves by: a row of the list or of icons.
+    var scrollStep: CGFloat { viewMode == .icons ? Self.cell.height : Self.rowHeight }
 
     func setUp() {
         var p: [Place] = []
         if let home = BureauHub.home {
-            p.append(Place(name: "Downloads", symbol: "arrow.down.circle", url: home.appendingPathComponent("Downloads")))
-            p.append(Place(name: "Documents", symbol: "doc", url: home.appendingPathComponent("Documents")))
             p.append(Place(name: "Desktop", symbol: "menubar.dock.rectangle", url: home.appendingPathComponent("Desktop")))
+            p.append(Place(name: "Documents", symbol: "doc.fill", url: home.appendingPathComponent("Documents")))
+            p.append(Place(name: "Downloads", symbol: "arrow.down.circle.fill", url: home.appendingPathComponent("Downloads")))
         }
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         p.append(Place(name: "Henge X", symbol: "iphone", url: docs))
         places = p
-        if folder == nil, let start = p.first { go(start.url) } else { load() }
+        if folder == nil, let start = p.first(where: { $0.name == "Downloads" }) ?? p.first { go(start.url) } else { load() }
     }
 
     var title: String {
         guard let folder else { return "Files" }
-        return places.first { $0.url.standardizedFileURL == folder.standardizedFileURL }?.name ?? folder.lastPathComponent
+        return places.first { $0.url.standardizedFileURL == folder.standardizedFileURL }.map { DeskText.t($0.name) }
+            ?? folder.lastPathComponent
+    }
+
+    /// The path bar's words: the place, then the folders below it.
+    var path: String {
+        guard let folder else { return "" }
+        let f = folder.standardizedFileURL.path
+        guard let place = places.first(where: { f.hasPrefix($0.url.standardizedFileURL.path) }) else { return folder.lastPathComponent }
+        let below = f.dropFirst(place.url.standardizedFileURL.path.count).split(separator: "/").map(String.init)
+        return ([DeskText.t(place.name)] + below).joined(separator: "  ›  ")
     }
 
     var atPlace: Bool {
@@ -878,36 +1153,76 @@ final class BureauFiles {
 
     func load() {
         guard let folder else { return }
-        let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
-        let urls = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys,
-                                                                 options: [.skipsHiddenFiles])) ?? []
-        items = urls.map { u in
-            let v = try? u.resourceValues(forKeys: Set(keys))
-            // An app (a bundle) is a file here, as in the Finder.
-            let folder = (v?.isDirectory ?? false) && u.pathExtension != "app"
-            return Item(url: u, name: u.lastPathComponent, folder: folder, size: Int64(v?.fileSize ?? 0),
-                        date: v?.contentModificationDate)
-        }.sorted { a, b in
+        items = Self.items(in: folder).sorted { a, b in
             a.folder != b.folder ? a.folder : a.name.localizedStandardCompare(b.name) == .orderedAscending
         }
         onChange?()
     }
 
-    func scroll(by rows: Int) {
-        first = max(0, min(first + rows, max(items.count - 1, 0)))
+    /// Shows the item's folder with the item selected.
+    func reveal(_ url: URL) {
+        go(url.deletingLastPathComponent())
+        guard let i = items.firstIndex(where: { $0.url.standardizedFileURL == url.standardizedFileURL }) else { return }
+        selected = i
         onChange?()
     }
 
-    /// A click in the window's content, from its top left (desk points).
-    func click(at p: CGPoint, height: CGFloat, double: Bool) {
+    /// What a folder holds, unsorted.
+    static func items(in folder: URL) -> [Item] {
+        let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
+        let urls = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: keys,
+                                                                 options: [.skipsHiddenFiles])) ?? []
+        return urls.map { u in
+            let v = try? u.resourceValues(forKeys: Set(keys))
+            // An app (a bundle) is a file here, as in the Finder.
+            let folder = (v?.isDirectory ?? false) && u.pathExtension != "app"
+            return Item(url: u, name: u.lastPathComponent, folder: folder, size: Int64(v?.fileSize ?? 0),
+                        date: v?.contentModificationDate)
+        }
+    }
+
+    func scroll(by rows: Int) {
+        let total = viewMode == .icons ? (items.count + max(columns, 1) - 1) / max(columns, 1) : items.count
+        first = max(0, min(first + rows, max(total - 1, 0)))
+        onChange?()
+    }
+
+    func setViewMode(_ m: ViewMode) {
+        guard m != viewMode else { return }
+        viewMode = m
+        first = 0
+        UserDefaults.standard.set(m.rawValue, forKey: Self.viewModeKey)
+        onChange?()
+    }
+
+    /// A click in the window, from its top left (desk points), the window being `size`.
+    func click(at p: CGPoint, size: CGSize, double: Bool) {
         if p.x < Self.sidebarWidth {
-            let i = Int((p.y - 34) / Self.placeHeight)
-            if p.y >= 34, i >= 0, i < places.count { go(places[i].url) }
+            let i = Int(floor((p.y - Self.placesTop) / Self.placeHeight))
+            if p.y >= Self.placesTop, i >= 0, i < places.count { go(places[i].url) }
             return
         }
-        guard p.y >= Self.headerHeight else { return }
-        let i = first + Int((p.y - Self.headerHeight) / Self.rowHeight)
-        guard i >= 0, i < items.count else {
+        if p.y < Self.toolbarHeight {
+            let sw = CGRect(x: size.width - 84, y: 11, width: 70, height: 30)
+            if sw.contains(p) { setViewMode(p.x < sw.midX ? .icons : .list) }
+            return
+        }
+        let area = CGRect(x: Self.sidebarWidth, y: Self.toolbarHeight, width: size.width - Self.sidebarWidth,
+                          height: size.height - Self.toolbarHeight - Self.pathBarHeight)
+        guard area.contains(p) else { return }
+        var hit: Int?
+        switch viewMode {
+        case .list:
+            let y = p.y - area.minY - Self.headerHeight
+            if y >= 0 { hit = first + Int(y / Self.rowHeight) }
+        case .icons:
+            let cols = max(1, Int((area.width - 2 * Self.gridInset.x) / Self.cell.width))
+            let x = p.x - area.minX - Self.gridInset.x, y = p.y - area.minY - Self.gridInset.y
+            if x >= 0, y >= 0, Int(x / Self.cell.width) < cols {
+                hit = (first + Int(y / Self.cell.height)) * cols + Int(x / Self.cell.width)
+            }
+        }
+        guard let i = hit, i >= 0, i < items.count else {
             selected = nil
             onChange?()
             return
@@ -921,6 +1236,64 @@ final class BureauFiles {
     }
 }
 
+/// The Downloads stack's grid, over the glass: its name, the newest items (icon and name), the button to Files.
+final class BureauStackView: UIView {
+    var k: CGFloat = 1
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = false
+        backgroundColor = .clear
+        contentMode = .redraw
+        isUserInteractionEnabled = false
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func draw(_ rect: CGRect) {
+        let hub = BureauHub.shared, light = DeskTheme.lightMode
+        let ink = light ? UIColor(white: 0.11, alpha: 1) : UIColor.white
+        var base: [NSAttributedString.Key: Any] = [.foregroundColor: ink]
+        if !light {
+            let shadow = NSShadow()
+            shadow.shadowColor = UIColor(white: 0, alpha: 0.5)
+            shadow.shadowBlurRadius = 2 * k
+            shadow.shadowOffset = CGSize(width: 0, height: 1 * k)
+            base[.shadow] = shadow
+        }
+        func attrs(_ size: CGFloat, _ weight: UIFont.Weight, _ extra: [NSAttributedString.Key: Any] = [:]) -> [NSAttributedString.Key: Any] {
+            base.merging([.font: UIFont.systemFont(ofSize: size * k, weight: weight)]) { $1 }.merging(extra) { $1 }
+        }
+        let pad = BureauHub.stackPad * k, cell = CGSize(width: BureauHub.stackCell.width * k, height: BureauHub.stackCell.height * k)
+        (DeskText.t("Downloads") as NSString).draw(at: CGPoint(x: pad + 4 * k, y: 12 * k), withAttributes: attrs(15, .bold))
+        let items = hub.stackItems, cols = hub.stackGrid.cols
+        let para = NSMutableParagraphStyle()
+        para.alignment = .center
+        para.lineBreakMode = .byTruncatingMiddle
+        if items.isEmpty {
+            let a = attrs(13, .medium, [.paragraphStyle: para, .foregroundColor: ink.withAlphaComponent(0.7)])
+            (DeskText.t("No items") as NSString).draw(in: CGRect(x: 0, y: BureauHub.stackHeader * k + cell.height / 2 - 9 * k,
+                                                     width: bounds.width, height: 20 * k), withAttributes: a)
+        }
+        for (i, item) in items.enumerated() {
+            let x = pad + CGFloat(i % cols) * cell.width, y = BureauHub.stackHeader * k + CGFloat(i / cols) * cell.height
+            let side = 58 * k
+            let icon = DeskIcons.item(item.url, folder: item.folder) ?? DeskIcons.fallbackItem(folder: item.folder)
+            icon.draw(in: CGRect(x: x + (cell.width - side) / 2, y: y + 2 * k, width: side, height: side))
+            let label = CGRect(x: x + 4 * k, y: y + side + 6 * k, width: cell.width - 8 * k, height: 28 * k)
+            (item.name as NSString).draw(with: label, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                                         attributes: attrs(11, .medium, [.paragraphStyle: para]), context: nil)
+        }
+        let b = BureauHub.stackButton(in: CGSize(width: bounds.width / k, height: bounds.height / k))
+        let button = CGRect(x: b.minX * k, y: b.minY * k, width: b.width * k, height: b.height * k)
+        (light ? UIColor(white: 0, alpha: 0.07) : UIColor(white: 1, alpha: 0.16)).setFill()
+        UIBezierPath(roundedRect: button, cornerRadius: button.height / 2).fill()
+        let title = DeskText.t("Open in Files") as NSString, t = attrs(12.5, .semibold)
+        let size = title.size(withAttributes: t)
+        title.draw(at: CGPoint(x: button.midX - size.width / 2, y: button.midY - size.height / 2), withAttributes: t)
+    }
+}
+
 // MARK: - The display
 
 /// The desk, on the external display or on the phone: what BureauHub has, drawn in this view's points, on a canvas of
@@ -931,11 +1304,23 @@ final class BureauUIView: UIView {
     var external = true
     private var hub: BureauHub { BureauHub.shared }
     private let canvas = UIView()
+    private let wallpaperView = UIImageView()
     private let windows = UIView()
     private let menuBar = UIView()
+    private let markView = UIImageView()
     private let appLabel = UILabel()
     private let clockLabel = UILabel()
-    private let dockView = UIView()
+    private let wifiView = UIImageView()
+    private let batteryView = UIImageView()
+    /// The Dock: iOS's Liquid Glass (DeskTheme.material), its icons in its content view.
+    private let dockView = UIVisualEffectView(effect: nil)
+    /// The Dock's icons, dots and separator, over its glass and not clipped by it: an icon jumps out of the Dock while
+    /// its app is launched.
+    private let dockItems = UIView()
+    private let stackView = UIVisualEffectView(effect: nil)
+    private let stackContent = BureauStackView()
+    /// Downloads' last change, as its Dock icon shows it.
+    private var downloadsStamp: Date?
     private var dockIcons: [UIImageView] = []
     private var dockDots: [UIView] = []
     private let dockSeparator = UIView()
@@ -943,11 +1328,24 @@ final class BureauUIView: UIView {
     private let arrow = CAShapeLayer()
     private var timer: Timer?
     private var iconCache: [String: UIImage] = [:]
-    private let clock: DateFormatter = {
-        let f = DateFormatter()
-        f.setLocalizedDateFormatFromTemplate("EEE d MMM HH:mm")
-        return f
-    }()
+    /// The menu bar's date and time, as a Mac's: in the desk's language (Settings › General), the day and the time
+    /// side by side, the day capitalised and without commas ("Thu 17 Dec 15:38", "Jeu. 17 déc. 15:38").
+    private var clockLanguage = ""
+    private var clockDay = DateFormatter(), clockTime = DateFormatter()
+
+    private func clockText(_ now: Date) -> String {
+        if clockLanguage != DeskText.language {
+            clockLanguage = DeskText.language
+            for (f, template) in [(DateFormatter(), "EEE d MMM"), (DateFormatter(), "jmm")] {
+                f.locale = DeskText.locale
+                f.setLocalizedDateFormatFromTemplate(template)
+                if template == "jmm" { clockTime = f } else { clockDay = f }
+            }
+        }
+        let day = clockDay.string(from: now).replacingOccurrences(of: ",", with: "")
+        let capitalised = String(day.prefix(1)).uppercased() + String(day.dropFirst())
+        return capitalised + " " + clockTime.string(from: now)
+    }
 
     static let wallpaper = UIColor(red: 0.13, green: 0.16, blue: 0.20, alpha: 1)
     static let accent = UIColor(red: 0.47, green: 0.56, blue: 0.67, alpha: 1) // #7890AA
@@ -962,42 +1360,80 @@ final class BureauUIView: UIView {
         canvas.backgroundColor = Self.wallpaper
         canvas.clipsToBounds = true
         addSubview(canvas)
+        wallpaperView.contentMode = .scaleAspectFill
+        wallpaperView.clipsToBounds = true
+        canvas.addSubview(wallpaperView)
         canvas.addSubview(windows)
-        menuBar.backgroundColor = UIColor(white: 0.08, alpha: 0.82)
-        appLabel.textColor = .white
-        clockLabel.textColor = UIColor(white: 1, alpha: 0.85)
+        // The menu bar is see-through, as macOS 27's: its words over the wallpaper, with a soft shadow on dark ones.
         clockLabel.textAlignment = .right
-        menuBar.addSubview(appLabel)
-        menuBar.addSubview(clockLabel)
+        for v in [markView, appLabel, clockLabel, wifiView, batteryView] as [UIView] {
+            v.layer.shadowColor = UIColor.black.cgColor
+            v.layer.shadowOffset = CGSize(width: 0, height: 1)
+            menuBar.addSubview(v)
+        }
+        wifiView.contentMode = .scaleAspectFit
+        batteryView.contentMode = .scaleAspectFit
         canvas.addSubview(menuBar)
-        dockView.backgroundColor = UIColor(white: 0.12, alpha: 0.88)
-        dockView.layer.borderColor = UIColor(white: 1, alpha: 0.12).cgColor
-        dockSeparator.backgroundColor = UIColor(white: 1, alpha: 0.18)
-        dockView.addSubview(dockSeparator)
+        dockSeparator.backgroundColor = UIColor(white: 1, alpha: 0.35)
+        dockItems.addSubview(dockSeparator)
         canvas.addSubview(dockView)
+        canvas.addSubview(dockItems)
+        stackView.contentView.addSubview(stackContent)
+        stackView.isHidden = true
+        canvas.addSubview(stackView)
+        UIDevice.current.isBatteryMonitoringEnabled = true
+        NotificationCenter.default.addObserver(self, selector: #selector(themeChanged), name: DeskTheme.changed, object: nil)
+        applyTheme()
         noteLabel.textColor = UIColor(white: 1, alpha: 0.9)
         noteLabel.backgroundColor = UIColor(white: 0, alpha: 0.6)
         noteLabel.textAlignment = .center
         noteLabel.clipsToBounds = true
         noteLabel.isHidden = true
         canvas.addSubview(noteLabel)
-        let path = UIBezierPath()
-        path.move(to: .zero)
-        for p in [CGPoint(x: 0, y: 17), CGPoint(x: 4.2, y: 12.8), CGPoint(x: 7.2, y: 19.4), CGPoint(x: 10, y: 18.2),
-                  CGPoint(x: 7.1, y: 11.8), CGPoint(x: 12.6, y: 11.8)] { path.addLine(to: p) }
-        path.close()
-        arrow.path = path.cgPath
+        Self.shape(arrow, .arrow)
         arrow.fillColor = UIColor.white.cgColor
         arrow.strokeColor = UIColor.black.cgColor
         arrow.lineWidth = 1.1
         arrow.lineJoin = .round
-        arrow.anchorPoint = .zero
-        arrow.bounds = CGRect(x: 0, y: 0, width: 13, height: 20)
         arrow.zPosition = 100
         canvas.layer.addSublayer(arrow)
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    @objc private func themeChanged() { applyTheme() }
+
+    /// The wallpaper, the glass and the menu bar's colours, as DeskTheme now has them.
+    private func applyTheme() {
+        wallpaperView.image = DeskTheme.image
+        dockView.effect = DeskTheme.material()
+        stackView.effect = DeskTheme.material()
+        // The glass light or dark as the phone's appearance is, as a Mac's Dock follows the Mac's; the menu bar's words
+        // dark only over a bright wallpaper, as macOS 27's.
+        let mode = DeskTheme.lightMode
+        let style: UIUserInterfaceStyle = mode ? .light : .dark
+        dockView.overrideUserInterfaceStyle = style
+        stackView.overrideUserInterfaceStyle = style
+        stackContent.setNeedsDisplay()
+        if #unavailable(iOS 26.0) {
+            dockView.layer.borderColor = UIColor(white: 1, alpha: 0.35).cgColor
+        }
+        let light = DeskTheme.isLight
+        let ink = light ? UIColor(white: 0.11, alpha: 1) : UIColor.white
+        appLabel.textColor = ink
+        clockLabel.textColor = ink
+        wifiView.tintColor = ink
+        batteryView.tintColor = ink
+        for v in [markView, appLabel, clockLabel, wifiView, batteryView] as [UIView] { v.layer.shadowOpacity = light ? 0 : 0.45 }
+        // An anthracite separator and small grey dots, as a Mac's Dock has them.
+        dockSeparator.backgroundColor = mode ? UIColor(white: 0.22, alpha: 0.5) : UIColor(white: 0.06, alpha: 0.6)
+        dockDots.forEach { $0.backgroundColor = mode ? UIColor(white: 0.22, alpha: 0.85) : UIColor(white: 0.6, alpha: 0.95) }
+        markView.image = DeskIcons.mark(ink, size: 64)
+        for e in hub.entries where e.view?.superview === windows { layout(e) }
+        filesChanged()
+        settingsChanged()
+        refreshBars()
+    }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
@@ -1025,6 +1461,8 @@ final class BureauUIView: UIView {
 
     func rebuild() {
         windows.subviews.forEach { $0.removeFromSuperview() }
+        // Windows already minimized stay so, without flying to the Dock again.
+        shownMinimized = Set(hub.entries.filter(\.minimized).map { ObjectIdentifier($0) })
         for e in hub.entries { add(e, restack: false) }
         dockChanged()
         setNeedsLayout()
@@ -1036,22 +1474,37 @@ final class BureauUIView: UIView {
         switch e.kind {
         case .mac: v = BureauHostView()
         case .wow: v = BureauWindowView(title: e.name, content: UIView(), back: false)
-        case .files: v = BureauWindowView(title: hub.files.title, content: BureauFilesView(), back: true)
+        case .files: v = BureauWindowView(title: hub.files.title, content: BureauFilesView(), back: true, unified: true)
+        case .settings: v = BureauWindowView(title: "", content: BureauSettingsView(), back: false, unified: true)
         }
         e.view = v
         windows.addSubview(v)
         layout(e)
         update(e)
-        if again { restack() }
+        if again {
+            restack()
+            if e.kind != .mac { animateOpen(v) } // a Mac app's first window fades in when it comes (update)
+        }
     }
 
     func remove(_ e: BureauEntry) {
+        stopBounce(e.key)
+        appeared.remove(ObjectIdentifier(e))
+        shownMinimized.remove(ObjectIdentifier(e))
         if let remote = e.process?.remote, remote.parent != nil {
             remote.willMove(toParent: nil)
             remote.view.removeFromSuperview()
             remote.removeFromParent()
         }
-        e.view?.removeFromSuperview()
+        // Closing: the window shrinks a little and fades out, as on a Mac.
+        if let v = e.view, !v.isHidden {
+            UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseIn]) {
+                v.alpha = 0
+                if e.kind != .mac { v.transform = CGAffineTransform(scaleX: 0.94, y: 0.94) }
+            } completion: { _ in v.removeFromSuperview() }
+        } else {
+            e.view?.removeFromSuperview()
+        }
         e.view = nil
         refreshBars()
         placeCursor()
@@ -1060,7 +1513,13 @@ final class BureauUIView: UIView {
     func restack() {
         for e in hub.entries { if let v = e.view { windows.bringSubviewToFront(v) } }
         for e in hub.entries {
-            e.view?.isHidden = e.minimized
+            let id = ObjectIdentifier(e)
+            if let v = e.view, e.minimized != shownMinimized.contains(id) {
+                if e.minimized { shownMinimized.insert(id) } else { shownMinimized.remove(id) }
+                animateMinimize(e, v, down: e.minimized)
+            } else if !animating.contains(id) {
+                e.view?.isHidden = e.minimized
+            }
             (e.view as? BureauWindowView)?.active = e === hub.focused
             if e.kind == .mac { updateTitleBars(e) }
         }
@@ -1073,6 +1532,8 @@ final class BureauUIView: UIView {
         CATransaction.setDisableActions(true)
         menuBar.isHidden = hub.chromeHidden
         dockView.isHidden = hub.chromeHidden && !hub.dockShown
+        dockItems.isHidden = dockView.isHidden
+        placeStack()
         for e in hub.entries { layout(e) }
         CATransaction.commit()
         refreshBars()
@@ -1082,15 +1543,18 @@ final class BureauUIView: UIView {
     /// The title bars over a Mac app's windows, where the process last put them.
     private func updateTitleBars(_ e: BureauEntry) {
         guard let host = e.view as? BureauHostView else { return }
-        var frames: [CGRect] = []
+        var frames: [CGRect] = [], shadows: [CGRect] = []
         for (i, w) in (e.process?.windows ?? []).enumerated() where w.titled {
             if e.macFull?.index == i {
                 if hub.revealed === e { frames.append(rect(hub.fullBar)) } // over the window, while the pointer is at the top
             } else {
-                frames.append(rect(hub.macBar(for: w.frame)))
+                let bar = rect(hub.macBar(for: w.frame))
+                frames.append(bar)
+                shadows.append(bar.union(rect(w.frame)))
             }
         }
         host.setBars(frames, title: e.name, active: e === hub.focused, k: k)
+        host.setShadows(shadows, active: e === hub.focused, k: k)
     }
 
     /// What a process now has: its screen's context, or its view controller.
@@ -1098,6 +1562,15 @@ final class BureauUIView: UIView {
         switch e.kind {
         case .mac:
             (e.view as? BureauHostView)?.show(e.process?.contextID ?? 0)
+            if let v = e.view, !(e.process?.windows.isEmpty ?? true), !appeared.contains(ObjectIdentifier(e)) {
+                appeared.insert(ObjectIdentifier(e))
+                stopBounce(e.key)
+                let fade = CABasicAnimation(keyPath: "opacity")
+                fade.fromValue = 0
+                fade.toValue = 1
+                fade.duration = 0.25
+                v.layer.add(fade, forKey: "open")
+            }
             // The process's own view, a clear point: it keeps the process in the foreground (sound).
             if let host = e.view, let remote = e.process?.remote, remote.parent == nil, let controller {
                 controller.addChild(remote)
@@ -1114,11 +1587,19 @@ final class BureauUIView: UIView {
             w.content.addSubview(remote.view)
             remote.didMove(toParent: controller)
             layout(e)
+            stopBounce(e.key)
             BureauHub.log("World of Warcraft's window shows its process's view controller")
         case .files:
             filesChanged()
+        case .settings:
+            settingsChanged()
         }
         refreshBars()
+    }
+
+    func settingsChanged() {
+        guard let e = hub.entries.first(where: { $0.kind == .settings }), let w = e.view as? BureauWindowView else { return }
+        (w.content as? BureauSettingsView)?.refresh()
     }
 
     func filesChanged() {
@@ -1134,13 +1615,14 @@ final class BureauUIView: UIView {
         dockIcons = hub.dock.map { item in
             let v = UIImageView(image: icon(for: item))
             v.contentMode = .scaleAspectFit
-            dockView.addSubview(v)
+            dockItems.addSubview(v)
             return v
         }
+        let light = DeskTheme.lightMode
         dockDots = hub.dock.map { _ in
             let d = UIView()
-            d.backgroundColor = UIColor(white: 1, alpha: 0.8)
-            dockView.addSubview(d)
+            d.backgroundColor = light ? UIColor(white: 0.22, alpha: 0.85) : UIColor(white: 0.6, alpha: 0.95)
+            dockItems.addSubview(d)
             return d
         }
         setNeedsLayout()
@@ -1156,26 +1638,35 @@ final class BureauUIView: UIView {
         let s0 = hub.size, fit = min(bounds.width / max(s0.width, 1), bounds.height / max(s0.height, 1))
         canvas.frame = CGRect(x: ((bounds.width - s0.width * fit) / 2).rounded(), y: ((bounds.height - s0.height * fit) / 2).rounded(),
                               width: (s0.width * fit).rounded(), height: (s0.height * fit).rounded())
+        wallpaperView.frame = canvas.bounds
         windows.frame = canvas.bounds
         for e in hub.entries { layout(e) }
         let s = hub.size
         menuBar.frame = rect(CGRect(x: 0, y: s.height - BureauHub.menuHeight, width: s.width, height: BureauHub.menuHeight))
-        appLabel.font = .systemFont(ofSize: 13.5 * k, weight: .semibold)
+        let mh = menuBar.bounds.height
+        // Clear of the phone's rounded corners (cornerMargin), as a Mac's own 16 points from the edge on a display.
+        let edge = max(16, hub.cornerMargin)
+        markView.frame = CGRect(x: edge * k, y: (mh - 15 * k) / 2, width: 15 * k, height: 15 * k)
+        appLabel.font = .systemFont(ofSize: 13.5 * k, weight: .bold)
         clockLabel.font = .systemFont(ofSize: 13.5 * k, weight: .medium)
-        appLabel.frame = CGRect(x: 16 * k, y: 0, width: menuBar.bounds.width / 2, height: menuBar.bounds.height)
-        clockLabel.frame = CGRect(x: menuBar.bounds.width / 2, y: 0, width: menuBar.bounds.width / 2 - 16 * k,
-                                  height: menuBar.bounds.height)
+        appLabel.frame = CGRect(x: (edge + 30) * k, y: 0, width: menuBar.bounds.width / 2, height: mh)
+        clockLabel.frame = CGRect(x: menuBar.bounds.width / 2, y: 0, width: menuBar.bounds.width / 2 - edge * k, height: mh)
+        let clockWidth = (clockLabel.text ?? "").size(withAttributes: [.font: clockLabel.font as Any]).width
+        batteryView.frame = CGRect(x: clockLabel.frame.maxX - clockWidth - 40 * k, y: (mh - 13 * k) / 2, width: 26 * k, height: 13 * k)
+        wifiView.frame = CGRect(x: batteryView.frame.minX - 30 * k, y: (mh - 14 * k) / 2, width: 18 * k, height: 14 * k)
+        for v in [markView, appLabel, clockLabel, wifiView, batteryView] as [UIView] { v.layer.shadowRadius = 2 * k }
         let dock = hub.dockLayout()
         dockView.frame = rect(dock.frame)
-        dockView.layer.cornerRadius = 18 * k
-        dockView.layer.borderWidth = max(1, 0.5 * k)
+        dockItems.frame = dockView.frame
+        DeskTheme.round(dockView, 21 * k)
+        if #unavailable(iOS 26.0) { dockView.layer.borderWidth = max(1, 0.5 * k) }
         for (i, r) in dock.items.enumerated() where i < dockIcons.count {
             var f = rect(r)
             f.origin.x -= dockView.frame.minX
             f.origin.y -= dockView.frame.minY
             dockIcons[i].frame = f
-            dockDots[i].frame = CGRect(x: f.midX - 2.5 * k, y: f.maxY + 3 * k, width: 5 * k, height: 5 * k)
-            dockDots[i].layer.cornerRadius = 2.5 * k
+            dockDots[i].frame = CGRect(x: f.midX - 1.75 * k, y: f.maxY + 0.5 * k, width: 3.5 * k, height: 3.5 * k)
+            dockDots[i].layer.cornerRadius = 1.75 * k
         }
         if let x = dock.separator {
             dockSeparator.isHidden = false
@@ -1186,6 +1677,8 @@ final class BureauUIView: UIView {
         }
         menuBar.isHidden = hub.chromeHidden
         dockView.isHidden = hub.chromeHidden && !hub.dockShown
+        dockItems.isHidden = dockView.isHidden
+        placeStack()
         noteLabel.font = .systemFont(ofSize: 14 * k, weight: .medium)
         noteLabel.inset = 10 * k
         arrow.transform = CATransform3DMakeScale(k, k, 1)
@@ -1194,18 +1687,31 @@ final class BureauUIView: UIView {
         placeCursor()
     }
 
-    func layout(_ e: BureauEntry) {
+    func layout(_ e: BureauEntry, animated: Bool = false) {
         guard let v = e.view else { return }
+        if animated {
+            UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseInOut, .beginFromCurrentState]) { self.place(e, v) }
+            return
+        }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        v.isHidden = e.minimized
+        place(e, v)
+        CATransaction.commit()
+    }
+
+    private func place(_ e: BureauEntry, _ v: UIView) {
+        if !animating.contains(ObjectIdentifier(e)) { v.isHidden = e.minimized }
+        func put(_ r: CGRect) {
+            v.bounds = CGRect(origin: .zero, size: r.size)
+            v.center = CGPoint(x: r.midX, y: r.midY)
+        }
         switch e.kind {
         case .mac:
-            v.frame = canvas.bounds
+            put(canvas.bounds)
             (v as? BureauHostView)?.place(desk: hub.size, k: k)
             updateTitleBars(e)
-        case .wow, .files:
-            v.frame = rect(e.frame)
+        case .wow, .files, .settings:
+            put(rect(e.frame))
             (v as? BureauWindowView)?.place(k: k, full: e.isFull, showBar: hub.revealed === e)
             if e.kind == .wow, let rv = e.process?.remote?.view, let w = v as? BureauWindowView {
                 // The game's screen at its points, drawn larger to fill the window's pixels.
@@ -1216,7 +1722,126 @@ final class BureauUIView: UIView {
                 rv.transform = CGAffineTransform(scaleX: c.width / max(g.width, 1), y: c.height / max(g.height, 1))
             }
         }
-        CATransaction.commit()
+    }
+
+    // MARK: animations, as macOS's
+
+    /// Shift held on the yellow button or the Dock icon: the next minimize or restore is slowed down, as on a Mac.
+    var slowMotion = false
+    /// Windows being minimized or restored: shown until their animation ends.
+    private var animating: Set<ObjectIdentifier> = []
+    /// Windows shown minimized, to animate the change when it comes.
+    private var shownMinimized: Set<ObjectIdentifier> = []
+    /// Apps whose Dock icon jumps until their first window shows.
+    private var bouncing: Set<String> = []
+    /// Mac apps whose windows have shown once (their first window fades in).
+    private var appeared: Set<ObjectIdentifier> = []
+
+    /// A window opening: it grows a little into place and fades in (on its layer only: its frame stays its own).
+    private func animateOpen(_ v: UIView) {
+        let grow = CABasicAnimation(keyPath: "transform.scale")
+        grow.fromValue = 0.93
+        grow.toValue = 1
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0
+        fade.toValue = 1
+        let both = CAAnimationGroup()
+        both.animations = [grow, fade]
+        both.duration = 0.22
+        both.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        v.layer.add(both, forKey: "open")
+    }
+
+    /// The Dock icon of an app being launched jumps, as on a Mac, until `stopBounce`.
+    func bounce(_ key: String) {
+        guard let i = hub.dock.firstIndex(where: { $0.key == key }), i < dockIcons.count, !bouncing.contains(key) else { return }
+        bouncing.insert(key)
+        let a = CAKeyframeAnimation(keyPath: "transform.translation.y")
+        a.values = [0, -BureauHub.dockIcon * 0.5 * k, 0]
+        a.keyTimes = [0, 0.45, 1]
+        a.timingFunctions = [CAMediaTimingFunction(name: .easeOut), CAMediaTimingFunction(name: .easeIn)]
+        a.duration = 0.6
+        a.repeatCount = .infinity
+        dockIcons[i].layer.add(a, forKey: "bounce")
+    }
+
+    /// The icon lands where it is in its jump.
+    func stopBounce(_ key: String) {
+        guard bouncing.remove(key) != nil, let i = hub.dock.firstIndex(where: { $0.key == key }), i < dockIcons.count else { return }
+        let layer = dockIcons[i].layer
+        let y = (layer.presentation()?.value(forKeyPath: "transform.translation.y") as? CGFloat) ?? 0
+        layer.removeAnimation(forKey: "bounce")
+        guard y < -0.5 else { return }
+        let land = CABasicAnimation(keyPath: "transform.translation.y")
+        land.fromValue = y
+        land.toValue = 0
+        land.duration = 0.25 * Double(min(1, -y / max(BureauHub.dockIcon * 0.5 * k, 1)))
+        land.timingFunction = CAMediaTimingFunction(name: .easeIn)
+        layer.add(land, forKey: "land")
+    }
+
+    /// A window that opens at once (Files, Settings): one jump of its icon, as a Mac gives an app that is quick.
+    func bounceOnce(_ key: String) {
+        bounce(key)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in self?.stopBounce(key) }
+    }
+
+    /// A Dock icon pressed: darker until it is let go, as on a Mac.
+    func pressDock(_ index: Int?) {
+        for (i, v) in dockIcons.enumerated() { v.alpha = i == index ? 0.55 : 1 }
+    }
+
+    /// Where a window goes when it is minimized: its Dock icon, on the canvas.
+    private func dockTarget(_ e: BureauEntry) -> CGRect? {
+        let layout = hub.dockLayout()
+        guard let i = hub.dock.firstIndex(where: { $0.key == e.key }), i < layout.items.count else { return nil }
+        return rect(layout.items[i])
+    }
+
+    /// The window's own frame on the canvas: the window Henge X draws, or a Mac app's front window with its bar.
+    private func windowRect(_ e: BureauEntry) -> CGRect? {
+        switch e.kind {
+        case .mac:
+            guard let w = e.process?.windows.last(where: { $0.titled }) ?? e.process?.windows.last else { return nil }
+            return rect(w.frame.union(hub.macBar(for: w.frame)))
+        default:
+            return rect(e.frame)
+        }
+    }
+
+    /// The transform that puts the window on its Dock icon (macOS's scale effect), for a view of this centre.
+    private func minimizedTransform(_ e: BureauEntry, _ v: UIView) -> CGAffineTransform? {
+        guard let target = dockTarget(e), let source = windowRect(e), source.width > 0, source.height > 0 else { return nil }
+        let s = min(target.width / source.width, target.height / source.height)
+        let c = v.center
+        let tx = target.midX - c.x - s * (source.midX - c.x), ty = target.midY - c.y - s * (source.midY - c.y)
+        return CGAffineTransform(translationX: tx, y: ty).scaledBy(x: s, y: s)
+    }
+
+    /// Minimized or brought back from the Dock: the window shrinks into its icon, or grows out of it.
+    private func animateMinimize(_ e: BureauEntry, _ v: UIView, down: Bool) {
+        guard let t = minimizedTransform(e, v) else {
+            v.isHidden = e.minimized
+            return
+        }
+        let id = ObjectIdentifier(e)
+        animating.insert(id)
+        v.isHidden = false
+        if !down {
+            v.transform = t
+            v.alpha = 0.3
+        }
+        let slow = slowMotion ? 8.0 : 1
+        slowMotion = false
+        UIView.animate(withDuration: (down ? 0.34 : 0.3) * slow, delay: 0, options: [down ? .curveEaseIn : .curveEaseOut]) {
+            v.transform = down ? t : .identity
+            v.alpha = down ? 0.3 : 1
+        } completion: { [weak self] _ in
+            self?.animating.remove(id)
+            v.transform = .identity
+            v.alpha = 1
+            v.isHidden = e.minimized
+        }
     }
 
     /// The desk as a JPEG, one pixel per point of the desk at scale 1 (BureauRemote): what is on the canvas, the apps'
@@ -1227,36 +1852,180 @@ final class BureauUIView: UIView {
     func snapshot(scale: CGFloat, overlays: [ObjectIdentifier: UIImage] = [:]) -> Data? {
         let b = canvas.bounds
         guard b.width > 0, window != nil else { return nil }
-        var added: [UIView] = []
+        var added: [CALayer] = []
         for e in hub.entries where e.kind == .mac {
-            guard let image = overlays[ObjectIdentifier(e)], let host = e.view else { continue }
-            let v = UIImageView(image: image)
-            v.frame = host.bounds
-            v.contentMode = .scaleToFill
-            host.insertSubview(v, at: 0)
-            added.append(v)
+            guard let image = overlays[ObjectIdentifier(e)], let host = e.view as? BureauHostView else { continue }
+            added.append(host.still(image))
         }
-        defer { added.forEach { $0.removeFromSuperview() } }
+        defer {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            added.forEach { $0.removeFromSuperlayer() }
+            CATransaction.commit()
+        }
         let format = UIGraphicsImageRendererFormat()
         format.scale = hub.size.width / b.width * max(0.1, min(scale, 2))
         format.opaque = true
+        // As the screen shows it (the glass included, which a layer's own drawing leaves out); the layer's drawing if
+        // iOS can't.
         let image = UIGraphicsImageRenderer(bounds: b, format: format).image { ctx in
-            canvas.layer.render(in: ctx.cgContext)
+            if !canvas.drawHierarchy(in: b, afterScreenUpdates: true) { canvas.layer.render(in: ctx.cgContext) }
         }
         return image.jpegData(compressionQuality: 0.8)
+    }
+
+    private var shownShape = BureauHub.PointerShape.arrow
+
+    /// The pointer drawn as the arrow (its tip at the point) or as a double-headed arrow centred on it: sideways for a
+    /// left or right edge, up and down for the bottom edge, slanted for a bottom corner, as a Mac shows them.
+    private static func shape(_ layer: CAShapeLayer, _ shape: BureauHub.PointerShape) {
+        let path = UIBezierPath()
+        if shape == .arrow {
+            path.move(to: .zero)
+            for p in [CGPoint(x: 0, y: 17), CGPoint(x: 4.2, y: 12.8), CGPoint(x: 7.2, y: 19.4), CGPoint(x: 10, y: 18.2),
+                      CGPoint(x: 7.1, y: 11.8), CGPoint(x: 12.6, y: 11.8)] { path.addLine(to: p) }
+            path.close()
+            layer.path = path.cgPath
+            layer.bounds = CGRect(x: 0, y: 0, width: 13, height: 20)
+            layer.anchorPoint = .zero
+            return
+        }
+        // Sideways in a 22-point box, centred on (11, 11), then turned for the other shapes.
+        let pts = [CGPoint(x: 1, y: 11), CGPoint(x: 6.5, y: 5.5), CGPoint(x: 6.5, y: 9), CGPoint(x: 15.5, y: 9),
+                   CGPoint(x: 15.5, y: 5.5), CGPoint(x: 21, y: 11), CGPoint(x: 15.5, y: 16.5), CGPoint(x: 15.5, y: 13),
+                   CGPoint(x: 6.5, y: 13), CGPoint(x: 6.5, y: 16.5)]
+        path.move(to: pts[0])
+        for p in pts.dropFirst() { path.addLine(to: p) }
+        path.close()
+        let angle: CGFloat
+        switch shape {
+        case .vertical: angle = .pi / 2
+        case .diagonalDown: angle = .pi / 4 // top left to bottom right: a bottom right corner
+        case .diagonalUp: angle = -.pi / 4 // bottom left to top right: a bottom left corner
+        default: angle = 0
+        }
+        if angle != 0 {
+            path.apply(CGAffineTransform(translationX: -11, y: -11))
+            path.apply(CGAffineTransform(rotationAngle: angle))
+            path.apply(CGAffineTransform(translationX: 11, y: 11))
+        }
+        layer.path = path.cgPath
+        layer.bounds = CGRect(x: 0, y: 0, width: 22, height: 22)
+        layer.anchorPoint = CGPoint(x: 0.5, y: 0.5)
     }
 
     func placeCursor() {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
+        let shape = hub.pointerShape
+        if shape != shownShape {
+            shownShape = shape
+            Self.shape(arrow, shape)
+        }
         arrow.position = CGPoint(x: hub.cursor.x * k, y: (hub.size.height - hub.cursor.y) * k)
-        arrow.isHidden = !hub.running || hub.pointerInGame
+        // Fingers on the phone have no pointer: none in touch mode, unless a mouse is paired.
+        let touching = !UserDefaults.standard.bool(forKey: MacScreenUIView.trackpadKey) && GCMouse.current == nil
+        arrow.isHidden = !hub.running || hub.pointerInGame || touching
         CATransaction.commit()
     }
 
+    /// The Downloads grid where the hub has it, or none.
+    private func placeStack() {
+        guard let f = hub.stackFrame() else {
+            stackView.isHidden = true
+            return
+        }
+        stackView.isHidden = false
+        let r = rect(f) // bounds and centre: the grid may be mid-animation
+        stackView.bounds = CGRect(origin: .zero, size: r.size)
+        stackView.center = CGPoint(x: r.midX, y: r.midY)
+        DeskTheme.round(stackView, 18 * k)
+        if #unavailable(iOS 26.0) {
+            stackView.layer.borderColor = UIColor(white: 1, alpha: 0.35).cgColor
+            stackView.layer.borderWidth = max(1, 0.5 * k)
+        }
+        stackContent.frame = stackView.bounds
+        stackContent.k = k
+        stackContent.setNeedsDisplay()
+    }
+
+    func stackChanged() {
+        if hub.stackOpen {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            placeStack()
+            CATransaction.commit()
+            stackView.alpha = 0
+            stackView.transform = CGAffineTransform(translationX: 0, y: stackView.bounds.height * 0.06).scaledBy(x: 0.92, y: 0.92)
+            UIView.animate(withDuration: 0.24, delay: 0, usingSpringWithDamping: 0.86, initialSpringVelocity: 0) {
+                self.stackView.alpha = 1
+                self.stackView.transform = .identity
+            }
+        } else if !stackView.isHidden {
+            UIView.animate(withDuration: 0.15, delay: 0, options: [.curveEaseIn]) {
+                self.stackView.alpha = 0
+            } completion: { _ in
+                guard !self.hub.stackOpen else { return }
+                self.stackView.isHidden = true
+                self.stackView.alpha = 1
+            }
+        }
+        refreshStackIcon(force: true)
+    }
+
+    /// The Downloads icon again, when Downloads changed (checked every second, with the clock).
+    private func refreshStackIcon(force: Bool = false) {
+        guard let i = hub.dock.firstIndex(where: { $0.key == "downloads" }), i < dockIcons.count, let d = hub.downloads else { return }
+        let stamp = (try? d.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        guard force || stamp != downloadsStamp else { return }
+        downloadsStamp = stamp
+        dockIcons[i].image = stackIcon()
+    }
+
+    /// The Downloads stack in the Dock: its newest items piled up, as a Mac's Dock shows a stack; its folder when empty.
+    private func stackIcon() -> UIImage? {
+        let recent = Array(hub.recentDownloads().prefix(3))
+        guard !recent.isEmpty else {
+            let folder = DeskIcons.own("downloads") ?? DeskIcons.downloads
+            let s: CGFloat = 256, side = s * 0.84
+            return UIGraphicsImageRenderer(size: CGSize(width: s, height: s)).image { _ in
+                folder.draw(in: CGRect(x: (s - side) / 2, y: (s - side) / 2, width: side, height: side))
+            }
+        }
+        let s: CGFloat = 256
+        return UIGraphicsImageRenderer(size: CGSize(width: s, height: s)).image { r in
+            let c = r.cgContext
+            for (j, item) in recent.enumerated().reversed() {
+                let image = DeskIcons.item(item.url, folder: item.folder) ?? DeskIcons.fallbackItem(folder: item.folder)
+                c.saveGState()
+                c.translateBy(x: s / 2, y: s * 0.56 - CGFloat(j) * s * 0.075)
+                c.rotate(by: CGFloat([0, -0.08, 0.09][j]))
+                c.setShadow(offset: CGSize(width: 0, height: 3), blur: 8, color: UIColor(white: 0, alpha: 0.3).cgColor)
+                let side = s * 0.82
+                image.draw(in: CGRect(x: -side / 2, y: -side / 2, width: side, height: side))
+                c.restoreGState()
+            }
+        }
+    }
+
     private func refreshBars() {
-        appLabel.text = hub.focused?.name ?? "Henge X"
-        clockLabel.text = clock.string(from: Date())
+        DeskTheme.followAppearance()
+        for e in hub.entries where bouncing.contains(e.key) {
+            if let p = e.process, !p.running || (!p.status.isEmpty && !p.status.hasSuffix("…")) { stopBounce(e.key) }
+        }
+        // Settings' pages that show what changes on its own (apps being added, the pairing file, the log's size).
+        if [.apps, .jit, .log].contains(hub.settings.page), hub.entries.contains(where: { $0.kind == .settings }) {
+            settingsChanged()
+        }
+        refreshStackIcon()
+        appLabel.text = hub.focused?.displayName ?? DeskText.t("Files")
+        clockLabel.text = clockText(Date())
+        let level = UIDevice.current.batteryLevel, state = UIDevice.current.batteryState
+        let battery = state == .charging || state == .full ? "battery.100percent.bolt"
+            : level < 0 ? "battery.100percent" : level < 0.13 ? "battery.0percent" : level < 0.38 ? "battery.25percent"
+            : level < 0.63 ? "battery.50percent" : level < 0.88 ? "battery.75percent" : "battery.100percent"
+        batteryView.image = UIImage(systemName: battery)
+        wifiView.image = DeskTheme.network.wifi ? UIImage(systemName: "wifi") : nil
         for (i, item) in hub.dock.enumerated() where i < dockDots.count {
             dockDots[i].isHidden = !hub.isRunning(item.key)
         }
@@ -1275,14 +2044,15 @@ final class BureauUIView: UIView {
     // MARK: icons
 
     private func icon(for item: BureauDockItem) -> UIImage? {
+        if item.key == "downloads" { return stackIcon() }
         if let cached = iconCache[item.key] { return cached }
         var image: UIImage?
         switch item.key {
-        case "files": image = Self.symbolIcon("folder.fill", background: Self.accent)
-        case "downloads": image = Self.symbolIcon("arrow.down", background: UIColor(white: 0.32, alpha: 1))
+        case "files": image = DeskIcons.own("finder") ?? DeskIcons.files
+        case "settings": image = DeskIcons.own("settings") ?? DeskIcons.settings
         case "wow":
             let icns = Bundle.main.builtInPlugInsURL?.appendingPathComponent("HengeWoWProcess.appex/wow.icns")
-            image = icns.flatMap { Self.icns($0) } ?? Self.symbolIcon("gamecontroller.fill", background: UIColor(white: 0.25, alpha: 1))
+            image = DeskIcons.own("game") ?? icns.flatMap { Self.icns($0) } ?? DeskIcons.game
         default:
             image = item.app.flatMap { Self.appIcon($0.url) } ?? Self.symbolIcon("app.fill", background: UIColor(white: 0.35, alpha: 1))
         }
@@ -1291,7 +2061,7 @@ final class BureauUIView: UIView {
     }
 
     /// A Mac app's icon: its .icns (CFBundleIconFile), read by ImageIO.
-    private static func appIcon(_ app: URL) -> UIImage? {
+    static func appIcon(_ app: URL) -> UIImage? {
         let contents = app.appendingPathComponent("Contents")
         guard let info = NSDictionary(contentsOf: contents.appendingPathComponent("Info.plist")),
               var name = info["CFBundleIconFile"] as? String else { return nil }
@@ -1365,6 +2135,43 @@ final class BureauHostView: UIView {
         }
     }
 
+    private var shadows: [CALayer] = []
+
+    /// A Mac's window shadow under each of the app's windows (their frames, title bars included), below its screen.
+    func setShadows(_ frames: [CGRect], active: Bool, k: CGFloat) {
+        while shadows.count < frames.count {
+            let l = CALayer()
+            l.shadowColor = UIColor.black.cgColor
+            layer.insertSublayer(l, at: 0)
+            shadows.append(l)
+        }
+        while shadows.count > frames.count { shadows.removeLast().removeFromSuperlayer() }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        for (l, f) in zip(shadows, frames) {
+            l.frame = f
+            l.shadowPath = UIBezierPath(roundedRect: CGRect(origin: .zero, size: f.size), cornerRadius: 12 * k).cgPath
+            l.shadowOpacity = active ? 0.42 : 0.24
+            l.shadowRadius = (active ? 34 : 14) * k
+            l.shadowOffset = CGSize(width: 0, height: (active ? 16 : 6) * k)
+        }
+        CATransaction.commit()
+    }
+
+    /// A still of the app's windows where its live picture is, for a snapshot, which can't draw the live picture: above
+    /// the windows' shadows, which would otherwise grey it.
+    func still(_ image: UIImage) -> CALayer {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        let l = CALayer()
+        l.frame = bounds
+        l.contents = image.cgImage
+        l.contentsGravity = .resize
+        layer.insertSublayer(l, below: box)
+        CATransaction.commit()
+        return l
+    }
+
     func show(_ id: UInt32) {
         guard id != shown else { return }
         host?.removeFromSuperlayer()
@@ -1377,19 +2184,36 @@ final class BureauHostView: UIView {
     }
 }
 
-/// The title bar the desk draws over a Mac app's window: its close button (sent to the app) and the app's name.
+/// The traffic lights' colours: close, minimize, full screen; grey in a window that is not in front, as on a Mac.
+enum BureauLights {
+    static let on: [UIColor] = [UIColor(red: 1, green: 0.373, blue: 0.341, alpha: 1),
+                                UIColor(red: 0.996, green: 0.737, blue: 0.180, alpha: 1),
+                                UIColor(red: 0.157, green: 0.784, blue: 0.251, alpha: 1)]
+    static let off = UIColor(red: 0.80, green: 0.80, blue: 0.82, alpha: 1)
+
+    static func style(_ lights: [UIView], active: Bool, k: CGFloat) {
+        for (i, l) in lights.enumerated() {
+            l.backgroundColor = active ? on[i] : off
+            l.layer.borderColor = UIColor(white: 0, alpha: 0.18).cgColor
+            l.layer.borderWidth = max(0.5, 0.5 * k)
+        }
+    }
+}
+
+/// The title bar the desk draws over a Mac app's window: the traffic lights (sent to the app) and the app's name, in
+/// a Mac's light window chrome.
 final class BureauTitleBar: UIView {
     private let titleLabel = UILabel()
     private let lights = [UIView(), UIView(), UIView()]
+    private let line = UIView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         isUserInteractionEnabled = false
-        backgroundColor = UIColor(white: 0.17, alpha: 1)
         layer.maskedCorners = [.layerMinXMinYCorner, .layerMaxXMinYCorner]
-        titleLabel.textColor = .white
         titleLabel.textAlignment = .center
         addSubview(titleLabel)
+        addSubview(line)
         lights.forEach { addSubview($0) }
     }
 
@@ -1397,32 +2221,36 @@ final class BureauTitleBar: UIView {
 
     func set(title: String, active: Bool, k: CGFloat) {
         titleLabel.text = title
-        titleLabel.alpha = active ? 0.95 : 0.55
+        backgroundColor = DeskPalette.titleBar
+        line.backgroundColor = DeskPalette.titleLine
+        titleLabel.textColor = DeskPalette.title(active: active)
         titleLabel.font = .systemFont(ofSize: 12.5 * k, weight: .semibold)
         let h = bounds.height
-        layer.cornerRadius = 8 * k
+        layer.cornerRadius = 12 * k
         titleLabel.frame = CGRect(x: 80 * k, y: 0, width: max(bounds.width - 160 * k, 0), height: h)
-        let colors: [UIColor] = active ? [UIColor(red: 1, green: 0.37, blue: 0.34, alpha: 1),
-                                          UIColor(red: 1, green: 0.74, blue: 0.18, alpha: 1),
-                                          UIColor(red: 0.16, green: 0.79, blue: 0.25, alpha: 1)]
-                                       : [UIColor(white: 0.4, alpha: 1), UIColor(white: 0.4, alpha: 1), UIColor(white: 0.4, alpha: 1)]
+        line.frame = CGRect(x: 0, y: h - max(1, 0.5 * k), width: bounds.width, height: max(1, 0.5 * k))
         for (i, l) in lights.enumerated() {
-            l.frame = CGRect(x: (8 + CGFloat(i) * 19) * k, y: (h - 11 * k) / 2, width: 11 * k, height: 11 * k)
-            l.layer.cornerRadius = 5.5 * k
-            l.backgroundColor = colors[i]
+            l.frame = CGRect(x: (9 + CGFloat(i) * 19) * k, y: (h - 11.5 * k) / 2, width: 11.5 * k, height: 11.5 * k)
+            l.layer.cornerRadius = 5.75 * k
         }
+        BureauLights.style(lights, active: active, k: k)
     }
 }
 
-/// A window Henge X draws: a title bar (close button, title) over its content.
+/// A window Henge X draws, in a Mac's light chrome with its shadow (deeper for the window in front): a title bar
+/// (traffic lights, title) over its content, or, for Files (`unified`), the traffic lights over content that draws its
+/// own toolbar, as the Finder's.
 final class BureauWindowView: UIView {
     let content: UIView
+    private let body = UIView()
     private let bar = UIView()
     private let titleLabel = UILabel()
     private let backLabel = UILabel()
     private let lights = [UIView(), UIView(), UIView()]
     private let hasBack: Bool
+    private let unified: Bool
     private var k: CGFloat = 1
+    private var full = false
     var title: String {
         get { titleLabel.text ?? "" }
         set { titleLabel.text = newValue }
@@ -1435,38 +2263,43 @@ final class BureauWindowView: UIView {
     }
 
     private func applyActive() {
-        do {
-            titleLabel.alpha = active ? 0.95 : 0.55
-            let colors: [UIColor] = active ? [UIColor(red: 1, green: 0.37, blue: 0.34, alpha: 1),
-                                              UIColor(red: 1, green: 0.74, blue: 0.18, alpha: 1),
-                                              UIColor(red: 0.16, green: 0.79, blue: 0.25, alpha: 1)]
-                                           : [UIColor(white: 0.4, alpha: 1), UIColor(white: 0.4, alpha: 1), UIColor(white: 0.4, alpha: 1)]
-            for (l, c) in zip(lights, colors) { l.backgroundColor = c }
-        }
+        titleLabel.textColor = DeskPalette.title(active: active)
+        body.backgroundColor = DeskPalette.window
+        body.layer.borderColor = DeskPalette.border.cgColor
+        bar.backgroundColor = unified ? .clear : DeskPalette.titleBar
+        backLabel.textColor = DeskPalette.title(active: true)
+        if unified { content.backgroundColor = DeskPalette.window }
+        BureauLights.style(lights, active: active, k: k)
+        layer.shadowOpacity = full ? 0 : active ? 0.42 : 0.24
+        layer.shadowRadius = (active ? 34 : 14) * k
+        layer.shadowOffset = CGSize(width: 0, height: (active ? 16 : 6) * k)
     }
 
-    init(title: String, content: UIView, back: Bool) {
+    init(title: String, content: UIView, back: Bool, unified: Bool = false) {
         self.content = content
         hasBack = back
+        self.unified = unified
         super.init(frame: .zero)
         isUserInteractionEnabled = false
-        backgroundColor = UIColor(white: 0.11, alpha: 1)
-        clipsToBounds = true
-        layer.borderColor = UIColor(white: 1, alpha: 0.16).cgColor
-        bar.backgroundColor = UIColor(white: 0.17, alpha: 1)
-        titleLabel.textColor = .white
+        layer.shadowColor = UIColor.black.cgColor
+        body.backgroundColor = .white
+        body.clipsToBounds = true
+        body.layer.borderColor = UIColor(white: 0, alpha: 0.22).cgColor
+        addSubview(body)
+        bar.backgroundColor = unified ? .clear : UIColor(red: 0.945, green: 0.949, blue: 0.961, alpha: 1)
         titleLabel.textAlignment = .center
         titleLabel.text = title
+        titleLabel.isHidden = unified
         backLabel.text = "‹"
-        backLabel.textColor = .white
-        backLabel.isHidden = !back
-        addSubview(content)
-        addSubview(bar)
+        backLabel.textColor = UIColor(white: 0.2, alpha: 1)
+        backLabel.isHidden = !back || unified
+        body.addSubview(content)
+        body.addSubview(bar)
         bar.addSubview(titleLabel)
         bar.addSubview(backLabel)
         lights.forEach { bar.addSubview($0) }
         content.clipsToBounds = true
-        content.backgroundColor = .black
+        content.backgroundColor = unified ? .white : .black
         applyActive()
         backLabel.alpha = 0.3
     }
@@ -1475,35 +2308,57 @@ final class BureauWindowView: UIView {
 
     /// Full screen: the content fills the window, and the title bar shows over it only while `showBar`.
     func place(k: CGFloat, full: Bool = false, showBar: Bool = true) {
+        applyActive() // the appearance may have changed
         self.k = k
-        let t = BureauHub.titleHeight * k
-        layer.cornerRadius = full ? 0 : 10 * k
-        layer.borderWidth = full ? 0 : max(1, 0.5 * k)
+        self.full = full
+        let t = (unified ? BureauFiles.toolbarHeight : BureauHub.titleHeight) * k
+        let radius = full ? 0 : 12 * k
+        body.frame = bounds
+        body.layer.cornerRadius = radius
+        body.layer.borderWidth = full ? 0 : max(0.5, 0.5 * k)
+        layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: radius).cgPath
         bar.frame = CGRect(x: 0, y: 0, width: bounds.width, height: t)
         bar.isHidden = full && !showBar
-        content.frame = full ? bounds : CGRect(x: 0, y: t, width: bounds.width, height: bounds.height - t)
+        content.frame = full || unified ? bounds : CGRect(x: 0, y: t, width: bounds.width, height: bounds.height - t)
         for (i, l) in lights.enumerated() {
             l.frame = CGRect(x: (9 + CGFloat(i) * 20) * k, y: (t - 12 * k) / 2, width: 12 * k, height: 12 * k)
             l.layer.cornerRadius = 6 * k
         }
-        titleLabel.font = .systemFont(ofSize: 13.5 * k, weight: .semibold)
+        titleLabel.font = .systemFont(ofSize: 13 * k, weight: .semibold)
         titleLabel.frame = CGRect(x: 100 * k, y: 0, width: bounds.width - 200 * k, height: t)
         backLabel.font = .systemFont(ofSize: 22 * k, weight: .medium)
         backLabel.frame = CGRect(x: 70 * k, y: -2 * k, width: 20 * k, height: t)
+        applyActive()
         content.setNeedsDisplay()
     }
 }
 
-/// Files' content: places on the left, the folder's items on the right, drawn from BureauFiles.
+/// Files' window, drawn as the Finder's (2026-12-17): the sidebar the full height (its places, coloured icons), a
+/// toolbar (back, the folder's name, the view switcher) the traffic lights sit in, the folder as icons or as a list,
+/// a path bar at the bottom. Everything from BureauFiles, in the window's points (`k` desk points per point).
 final class BureauFilesView: UIView {
     private var files: BureauFiles { BureauHub.shared.files }
     private let sizes = ByteCountFormatter()
-    private let dates: DateFormatter = {
-        let f = DateFormatter()
-        f.dateStyle = .medium
-        f.timeStyle = .short
-        return f
-    }()
+    /// Dates in the desk's language, made again when it changes.
+    private var datesLanguage = ""
+    private var datesFormatter = DateFormatter()
+    private var dates: DateFormatter {
+        if datesLanguage != DeskText.language {
+            datesLanguage = DeskText.language
+            let f = DateFormatter()
+            f.locale = DeskText.locale
+            f.dateStyle = .medium
+            f.timeStyle = .short
+            datesFormatter = f
+        }
+        return datesFormatter
+    }
+
+    private static let blue = UIColor(red: 0.184, green: 0.486, blue: 0.965, alpha: 1)
+    private static var ink: UIColor { DeskPalette.ink }
+    private static var grey: UIColor { DeskPalette.grey }
+    private static var hairline: UIColor { DeskPalette.hairline }
+    private static var well: UIColor { DeskPalette.well }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -1516,68 +2371,232 @@ final class BureauFilesView: UIView {
 
     override func draw(_ rect: CGRect) {
         let k = bounds.width / max(BureauHub.shared.entries.first { $0.kind == .files }?.frame.width ?? bounds.width, 1)
-        UIColor(white: 0.10, alpha: 1).setFill()
+        DeskPalette.window.setFill()
         UIRectFill(bounds)
-        let side = BureauFiles.sidebarWidth * k
-        UIColor(white: 0.14, alpha: 1).setFill()
+        let side = BureauFiles.sidebarWidth * k, top = BureauFiles.toolbarHeight * k, bottom = BureauFiles.pathBarHeight * k
+        func font(_ size: CGFloat, _ weight: UIFont.Weight = .regular) -> UIFont { .systemFont(ofSize: size * k, weight: weight) }
+
+        // The sidebar, the full height, under the traffic lights.
+        DeskPalette.sidebar.setFill()
         UIRectFill(CGRect(x: 0, y: 0, width: side, height: bounds.height))
-        let small: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 12 * k, weight: .semibold),
-                                                    .foregroundColor: UIColor(white: 1, alpha: 0.45)]
-        let body: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 14 * k),
-                                                   .foregroundColor: UIColor(white: 1, alpha: 0.92)]
-        let dim: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 13 * k),
-                                                  .foregroundColor: UIColor(white: 1, alpha: 0.5)]
-        ("Places" as NSString).draw(at: CGPoint(x: 14 * k, y: 12 * k), withAttributes: small)
+        // Opaque: UIRectFill copies, so a see-through colour would leave a black line.
+        DeskPalette.sidebarEdge.setFill()
+        UIRectFill(CGRect(x: side - max(1, 0.5 * k), y: 0, width: max(1, 0.5 * k), height: bounds.height))
+        (DeskText.t("Favorites") as NSString).draw(at: CGPoint(x: 18 * k, y: (BureauFiles.placesTop - 22) * k),
+                                       withAttributes: [.font: font(11, .semibold), .foregroundColor: Self.grey])
         for (i, place) in files.places.enumerated() {
-            let y = (34 + CGFloat(i) * BureauFiles.placeHeight) * k
-            let row = CGRect(x: 6 * k, y: y, width: side - 12 * k, height: (BureauFiles.placeHeight - 4) * k)
-            if place.url.standardizedFileURL == files.folder?.standardizedFileURL {
-                BureauUIView.accent.withAlphaComponent(0.35).setFill()
-                UIBezierPath(roundedRect: row, cornerRadius: 6 * k).fill()
+            let y = (BureauFiles.placesTop + CGFloat(i) * BureauFiles.placeHeight) * k
+            let row = CGRect(x: 8 * k, y: y + 1 * k, width: side - 16 * k, height: (BureauFiles.placeHeight - 2) * k)
+            let here = place.url.standardizedFileURL == files.folder?.standardizedFileURL
+            if here {
+                DeskPalette.chosen.setFill()
+                UIBezierPath(roundedRect: row, cornerRadius: 7 * k).fill()
             }
-            symbol(place.symbol, in: CGRect(x: 14 * k, y: y + 5 * k, width: 16 * k, height: 16 * k))
-            (place.name as NSString).draw(at: CGPoint(x: 38 * k, y: y + 4 * k), withAttributes: body)
+            symbol(place.symbol, color: place.name == "Henge X" ? Self.grey : Self.blue,
+                   in: CGRect(x: 16 * k, y: row.midY - 8 * k, width: 16 * k, height: 16 * k))
+            (DeskText.t(place.name) as NSString).draw(at: CGPoint(x: 42 * k, y: row.midY - 8.5 * k),
+                                          withAttributes: [.font: font(13, here ? .semibold : .regular), .foregroundColor: Self.ink])
         }
-        let list = CGRect(x: side, y: 0, width: bounds.width - side, height: bounds.height)
-        let dateX = list.maxX - 200 * k, sizeX = dateX - 110 * k
-        ("Name" as NSString).draw(at: CGPoint(x: list.minX + 16 * k, y: 6 * k), withAttributes: small)
-        ("Size" as NSString).draw(at: CGPoint(x: sizeX, y: 6 * k), withAttributes: small)
-        ("Date modified" as NSString).draw(at: CGPoint(x: dateX, y: 6 * k), withAttributes: small)
-        UIColor(white: 1, alpha: 0.1).setFill()
-        UIRectFill(CGRect(x: list.minX, y: BureauFiles.headerHeight * k - 1, width: list.width, height: 1))
+
+        // The toolbar: back, the folder's name, the view switcher.
+        Self.hairline.setFill()
+        UIRectFill(CGRect(x: side, y: top - max(1, 0.5 * k), width: bounds.width - side, height: max(1, 0.5 * k)))
+        let back = CGRect(x: side + 14 * k, y: 11 * k, width: 34 * k, height: 30 * k)
+        Self.well.setFill()
+        UIBezierPath(roundedRect: back, cornerRadius: 15 * k).fill()
+        symbol("chevron.left", color: files.atPlace ? Self.grey.withAlphaComponent(0.5) : Self.ink,
+               in: back.insetBy(dx: 9 * k, dy: 8 * k))
+        let titleAttrs: [NSAttributedString.Key: Any] = [.font: font(15, .bold), .foregroundColor: Self.ink]
+        let titleSize = (files.title as NSString).size(withAttributes: titleAttrs)
+        (files.title as NSString).draw(at: CGPoint(x: back.maxX + 12 * k, y: top / 2 - titleSize.height / 2),
+                                       withAttributes: titleAttrs)
+        let sw = CGRect(x: bounds.width - 84 * k, y: 11 * k, width: 70 * k, height: 30 * k)
+        Self.well.setFill()
+        UIBezierPath(roundedRect: sw, cornerRadius: 15 * k).fill()
+        let half = sw.width / 2
+        let on = files.viewMode == .icons ? CGRect(x: sw.minX + 3 * k, y: sw.minY + 3 * k, width: half - 3 * k, height: sw.height - 6 * k)
+                                          : CGRect(x: sw.midX, y: sw.minY + 3 * k, width: half - 3 * k, height: sw.height - 6 * k)
+        let ctx = UIGraphicsGetCurrentContext()
+        ctx?.saveGState()
+        ctx?.setShadow(offset: CGSize(width: 0, height: 1 * k), blur: 2 * k, color: UIColor(white: 0, alpha: 0.18).cgColor)
+        DeskPalette.control.setFill()
+        UIBezierPath(roundedRect: on, cornerRadius: on.height / 2).fill()
+        ctx?.restoreGState()
+        symbol("square.grid.2x2", color: files.viewMode == .icons ? Self.ink : Self.grey,
+               in: CGRect(x: sw.minX + half / 2 - 7 * k, y: sw.midY - 7 * k, width: 14 * k, height: 14 * k))
+        symbol("list.bullet", color: files.viewMode == .list ? Self.ink : Self.grey,
+               in: CGRect(x: sw.midX + half / 2 - 7 * k, y: sw.midY - 7 * k, width: 14 * k, height: 14 * k))
+
+        // The path bar.
+        Self.hairline.setFill()
+        UIRectFill(CGRect(x: side, y: bounds.height - bottom, width: bounds.width - side, height: max(1, 0.5 * k)))
+        let small: [NSAttributedString.Key: Any] = [.font: font(11), .foregroundColor: Self.grey]
+        (files.path as NSString).draw(at: CGPoint(x: side + 14 * k, y: bounds.height - bottom / 2 - 7 * k), withAttributes: small)
+        let count = DeskText.items(files.items.count) as NSString
+        let cw = count.size(withAttributes: small).width
+        count.draw(at: CGPoint(x: bounds.width - 14 * k - cw, y: bounds.height - bottom / 2 - 7 * k), withAttributes: small)
+
+        // The folder.
+        let area = CGRect(x: side, y: top, width: bounds.width - side, height: bounds.height - top - bottom)
+        ctx?.saveGState()
+        UIRectClip(area)
+        defer { ctx?.restoreGState() }
         if files.items.isEmpty {
-            let empty = files.folder.map { "\($0.lastPathComponent) is empty" } ?? "No folder"
-            (empty as NSString).draw(at: CGPoint(x: list.minX + 16 * k, y: (BureauFiles.headerHeight + 14) * k), withAttributes: dim)
+            let empty = DeskText.t("This folder is empty")
+            let attrs: [NSAttributedString.Key: Any] = [.font: font(13), .foregroundColor: Self.grey]
+            let es = (empty as NSString).size(withAttributes: attrs)
+            (empty as NSString).draw(at: CGPoint(x: area.midX - es.width / 2, y: area.midY - es.height / 2), withAttributes: attrs)
             return
         }
-        let rows = Int((bounds.height / k - BureauFiles.headerHeight) / BureauFiles.rowHeight) + 1
+        switch files.viewMode {
+        case .icons: drawIcons(in: area, k: k)
+        case .list: drawList(in: area, k: k)
+        }
+    }
+
+    private func drawIcons(in area: CGRect, k: CGFloat) {
+        let cell = CGSize(width: BureauFiles.cell.width * k, height: BureauFiles.cell.height * k)
+        let inset = CGPoint(x: BureauFiles.gridInset.x * k, y: BureauFiles.gridInset.y * k)
+        let cols = max(1, Int((area.width - 2 * inset.x) / cell.width))
+        files.columns = cols
+        let rows = Int(area.height / cell.height) + 1
+        let para = NSMutableParagraphStyle()
+        para.alignment = .center
+        para.lineBreakMode = .byTruncatingMiddle
+        for r in 0..<rows {
+            for c in 0..<cols {
+                let i = (files.first + r) * cols + c
+                guard i < files.items.count else { return }
+                let item = files.items[i]
+                let x = area.minX + inset.x + CGFloat(c) * cell.width, y = area.minY + inset.y + CGFloat(r) * cell.height
+                let iconBox = CGRect(x: x + (cell.width - 60 * k) / 2, y: y + 4 * k, width: 60 * k, height: 56 * k)
+                let selected = i == files.selected
+                if selected {
+                    DeskPalette.chosen.setFill()
+                    UIBezierPath(roundedRect: iconBox.insetBy(dx: -4 * k, dy: -3 * k), cornerRadius: 8 * k).fill()
+                }
+                if let mac = DeskIcons.item(item.url, folder: item.folder) {
+                    mac.draw(in: CGRect(x: iconBox.midX - 32 * k, y: iconBox.minY - 4 * k, width: 64 * k, height: 64 * k))
+                } else if item.folder {
+                    drawFolder(in: iconBox)
+                } else {
+                    drawDocument(item.url, in: iconBox, k: k)
+                }
+                let label = CGRect(x: x + 4 * k, y: iconBox.maxY + 6 * k, width: cell.width - 8 * k, height: 32 * k)
+                let attrs: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 12 * k),
+                                                            .foregroundColor: selected ? UIColor.white : Self.ink,
+                                                            .paragraphStyle: para]
+                let text = item.name as NSString
+                let fit = text.boundingRect(with: label.size, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine],
+                                            attributes: attrs, context: nil)
+                if selected {
+                    let w = min(fit.width + 10 * k, label.width), h = min(fit.height + 3 * k, label.height)
+                    Self.blue.setFill()
+                    UIBezierPath(roundedRect: CGRect(x: label.midX - w / 2, y: label.minY - 1 * k, width: w, height: h),
+                                 cornerRadius: 5 * k).fill()
+                }
+                text.draw(with: label, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attrs, context: nil)
+            }
+        }
+    }
+
+    private func drawList(in area: CGRect, k: CGFloat) {
+        let small: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 11 * k, weight: .semibold),
+                                                    .foregroundColor: Self.grey]
+        let dateX = area.maxX - 190 * k, sizeX = dateX - 100 * k
+        (DeskText.t("Name") as NSString).draw(at: CGPoint(x: area.minX + 16 * k, y: area.minY + 6 * k), withAttributes: small)
+        (DeskText.t("Size") as NSString).draw(at: CGPoint(x: sizeX, y: area.minY + 6 * k), withAttributes: small)
+        (DeskText.t("Date Modified") as NSString).draw(at: CGPoint(x: dateX, y: area.minY + 6 * k), withAttributes: small)
+        Self.hairline.setFill()
+        UIRectFill(CGRect(x: area.minX, y: area.minY + BureauFiles.headerHeight * k - 1, width: area.width, height: max(1, 0.5 * k)))
+        let rows = Int((area.height / k - BureauFiles.headerHeight) / BureauFiles.rowHeight) + 1
         for n in 0..<rows {
             let i = files.first + n
             guard i < files.items.count else { break }
             let item = files.items[i]
-            let y = (BureauFiles.headerHeight + CGFloat(n) * BureauFiles.rowHeight) * k
-            let row = CGRect(x: list.minX + 6 * k, y: y + 1 * k, width: list.width - 12 * k, height: (BureauFiles.rowHeight - 2) * k)
-            if i == files.selected {
-                BureauUIView.accent.setFill()
-                UIBezierPath(roundedRect: row, cornerRadius: 5 * k).fill()
+            let y = area.minY + (BureauFiles.headerHeight + CGFloat(n) * BureauFiles.rowHeight) * k
+            let row = CGRect(x: area.minX + 8 * k, y: y + 1 * k, width: area.width - 16 * k, height: (BureauFiles.rowHeight - 2) * k)
+            let selected = i == files.selected
+            if selected {
+                Self.blue.setFill()
+                UIBezierPath(roundedRect: row, cornerRadius: 6 * k).fill()
             } else if n % 2 == 1 {
-                UIColor(white: 1, alpha: 0.03).setFill()
-                UIRectFill(row)
+                DeskPalette.stripe.setFill()
+                UIBezierPath(roundedRect: row, cornerRadius: 6 * k).fill()
             }
-            symbol(item.folder ? "folder.fill" : Self.symbol(for: item.url),
-                   in: CGRect(x: list.minX + 16 * k, y: y + 5 * k, width: 16 * k, height: 16 * k))
-            let nameWidth = sizeX - list.minX - 60 * k
-            (item.name as NSString).draw(with: CGRect(x: list.minX + 42 * k, y: y + 4 * k, width: nameWidth, height: 20 * k),
+            let text = selected ? UIColor.white : Self.ink, dim = selected ? UIColor(white: 1, alpha: 0.85) : Self.grey
+            if let mac = DeskIcons.item(item.url, folder: item.folder) {
+                mac.draw(in: CGRect(x: area.minX + 14 * k, y: row.midY - 10 * k, width: 20 * k, height: 20 * k))
+            } else {
+                symbol(item.folder ? "folder.fill" : Self.symbol(for: item.url),
+                       color: selected ? .white : item.folder ? UIColor(red: 0.353, green: 0.663, blue: 0.965, alpha: 1) : Self.grey,
+                       in: CGRect(x: area.minX + 16 * k, y: row.midY - 8 * k, width: 16 * k, height: 16 * k))
+            }
+            let body: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 13 * k), .foregroundColor: text]
+            let meta: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: 12 * k), .foregroundColor: dim]
+            (item.name as NSString).draw(with: CGRect(x: area.minX + 42 * k, y: row.midY - 8.5 * k, width: sizeX - area.minX - 60 * k, height: 18 * k),
                                          options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: body, context: nil)
-            if !item.folder { (sizes.string(fromByteCount: item.size) as NSString).draw(at: CGPoint(x: sizeX, y: y + 5 * k), withAttributes: dim) }
-            if let d = item.date { (dates.string(from: d) as NSString).draw(at: CGPoint(x: dateX, y: y + 5 * k), withAttributes: dim) }
+            if !item.folder { (sizes.string(fromByteCount: item.size) as NSString).draw(at: CGPoint(x: sizeX, y: row.midY - 8 * k), withAttributes: meta) }
+            if let d = item.date { (dates.string(from: d) as NSString).draw(at: CGPoint(x: dateX, y: row.midY - 8 * k), withAttributes: meta) }
         }
     }
 
-    private func symbol(_ name: String, in r: CGRect) {
-        let config = UIImage.SymbolConfiguration(pointSize: r.height * 0.85, weight: .regular)
-        guard let s = UIImage(systemName: name, withConfiguration: config)?
-            .withTintColor(UIColor(red: 0.62, green: 0.71, blue: 0.82, alpha: 1), renderingMode: .alwaysOriginal) else { return }
+    /// A folder, as the Finder's: a blue folder with its tab, the front lighter.
+    private func drawFolder(in box: CGRect) {
+        let u = box.width / 72, x = box.minX, y = box.minY + (box.height - 58 * u) / 2
+        // The back, its tab standing up at the left.
+        let back = UIBezierPath(roundedRect: CGRect(x: x + 4 * u, y: y + 9 * u, width: 64 * u, height: 46 * u), cornerRadius: 5 * u)
+        back.append(UIBezierPath(roundedRect: CGRect(x: x + 4 * u, y: y + 3 * u, width: 26 * u, height: 14 * u), cornerRadius: 4 * u))
+        UIColor(red: 0.353, green: 0.663, blue: 0.965, alpha: 1).setFill()
+        back.fill()
+        UIColor(red: 0.525, green: 0.765, blue: 1, alpha: 1).setFill()
+        UIBezierPath(roundedRect: CGRect(x: x + 4 * u, y: y + 17 * u, width: 64 * u, height: 38 * u), cornerRadius: 5 * u).fill()
+        // A light edge along the front's top (a path, not UIRectFill, which would copy the see-through white as grey).
+        UIColor(white: 1, alpha: 0.45).setFill()
+        UIBezierPath(rect: CGRect(x: x + 7 * u, y: y + 17 * u, width: 58 * u, height: 1.5 * u)).fill()
+    }
+
+    /// A document: a white page with its corner turned, and a coloured badge of its kind.
+    private func drawDocument(_ url: URL, in box: CGRect, k: CGFloat) {
+        let h = box.height, w = h * 0.8, x = box.midX - w / 2, y = box.minY, fold = w * 0.3
+        let page = UIBezierPath()
+        page.move(to: CGPoint(x: x, y: y + 3 * k))
+        page.addLine(to: CGPoint(x: x + w - fold, y: y))
+        page.addLine(to: CGPoint(x: x + w, y: y + fold))
+        page.addLine(to: CGPoint(x: x + w, y: y + h))
+        page.addLine(to: CGPoint(x: x, y: y + h))
+        page.close()
+        let ctx = UIGraphicsGetCurrentContext()
+        ctx?.saveGState()
+        ctx?.setShadow(offset: CGSize(width: 0, height: 1 * k), blur: 2 * k, color: UIColor(white: 0, alpha: 0.15).cgColor)
+        UIColor.white.setFill()
+        page.fill()
+        ctx?.restoreGState()
+        UIColor(white: 0.84, alpha: 1).setStroke()
+        page.lineWidth = max(0.5, 0.6 * k)
+        page.stroke()
+        let ext = url.pathExtension.uppercased()
+        guard !ext.isEmpty else { return }
+        let tint: UIColor
+        switch ext {
+        case "PDF": tint = UIColor(red: 0.898, green: 0.282, blue: 0.247, alpha: 1)
+        case "PNG", "JPG", "JPEG", "HEIC", "GIF", "WEBP": tint = UIColor(red: 0.184, green: 0.620, blue: 0.416, alpha: 1)
+        case "MP4", "MOV", "M4V", "MP3", "M4A", "WAV": tint = UIColor(red: 0.553, green: 0.341, blue: 0.890, alpha: 1)
+        default: tint = UIColor(white: 0.45, alpha: 1)
+        }
+        let badge = CGRect(x: x + w * 0.12, y: y + h * 0.66, width: w * 0.76, height: h * 0.2)
+        tint.setFill()
+        UIBezierPath(roundedRect: badge, cornerRadius: badge.height * 0.25).fill()
+        let attrs: [NSAttributedString.Key: Any] = [.font: UIFont.systemFont(ofSize: badge.height * 0.62, weight: .bold),
+                                                    .foregroundColor: UIColor.white]
+        let label = String(ext.prefix(4)) as NSString
+        let s = label.size(withAttributes: attrs)
+        label.draw(at: CGPoint(x: badge.midX - s.width / 2, y: badge.midY - s.height / 2), withAttributes: attrs)
+    }
+
+    private func symbol(_ name: String, color: UIColor, in r: CGRect) {
+        let config = UIImage.SymbolConfiguration(pointSize: r.height * 0.85, weight: .medium)
+        guard let s = UIImage(systemName: name, withConfiguration: config)?.withTintColor(color, renderingMode: .alwaysOriginal) else { return }
         s.draw(in: CGRect(x: r.midX - s.size.width / 2, y: r.midY - s.size.height / 2, width: s.size.width, height: s.size.height))
     }
 
@@ -1649,14 +2668,28 @@ private struct BureauExternalModifier: ViewModifier {
 
 // MARK: - The phone
 
+/// iOS's share sheet, for Settings › Log on the desk.
+private struct BureauShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ c: UIActivityViewController, context: Context) {}
+}
+
 /// The phone while the desk is up: with an external display, the desk's trackpad and keyboard; without one, the desk
 /// itself, with the trackpad and keyboard over it.
 struct BureauScreen: View {
     @State private var desk: CGSize?
     /// No external display: the desk is drawn here.
     @State private var onPhone = false
-    @State private var trackpad = UserDefaults.standard.object(forKey: MacScreenUIView.trackpadKey) as? Bool ?? true
-    @State private var settings = false
+    @State private var trackpad = UserDefaults.standard.object(forKey: MacScreenUIView.trackpadKey) as? Bool ?? false
+    /// What the desk's Settings asked of the iPhone: a photo for the wallpaper, a Mac app to add, sharing the log.
+    @State private var pickingPhoto = false
+    @State private var photo: PhotosPickerItem?
+    @State private var pickingApp = false
+    @State private var sharingLog = false
+    @ObservedObject private var jit = JITCoordinator.shared
     /// Bumped when a display comes or goes: the desk starts again where it now belongs.
     @State private var generation = 0
 
@@ -1670,9 +2703,9 @@ struct BureauScreen: View {
                     Button {
                         trackpad.toggle()
                         MacScreenHub.shared.view?.trackpad = trackpad
+                        BureauHub.shared.view?.placeCursor()
                     } label: { circle(trackpad ? "cursorarrow" : "hand.point.up.left") }
                     Button { MacScreenHub.shared.view?.toggleKeyboard() } label: { circle("keyboard") }
-                    Button { settings = true } label: { circle("gearshape") }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(14)
             }
@@ -1680,8 +2713,32 @@ struct BureauScreen: View {
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         .modifier(BureauExternalModifier())
-        .sheet(isPresented: $settings) { SettingsView() }
+        .photosPicker(isPresented: $pickingPhoto, selection: $photo, matching: .images)
+        .fileImporter(isPresented: $pickingApp, allowedContentTypes: [.diskImage, .applicationBundle, .folder]) { result in
+            if case .success(let url) = result { MacAppsStore.shared.bring(in: url) }
+        }
+        .sheet(isPresented: $jit.showSetup) { JITSetupFlow() }
+        .sheet(isPresented: $sharingLog) { BureauShareSheet(items: [HengeLog.logFileURL]) }
+        .onChange(of: photo) { item in
+            guard let item else { return }
+            Task {
+                let data = try? await item.loadTransferable(type: Data.self)
+                await MainActor.run {
+                    if let data, DeskTheme.setPhoto(data) { BureauHub.log("wallpaper: a photo") } else { BureauHub.log("wallpaper: the photo couldn't be used") }
+                    photo = nil
+                }
+            }
+        }
         .task(id: generation) { await start() }
+        .onReceive(NotificationCenter.default.publisher(for: BureauHub.phoneAction)) { note in
+            switch note.object as? String {
+            case "photo": pickingPhoto = true
+            case "app": pickingApp = true
+            case "jit": jit.showSetup = true
+            case "log": sharingLog = true
+            default: break
+            }
+        }
         .onReceive(NotificationCenter.default.publisher(for: BureauHub.displayChanged)) { _ in
             stop()
             desk = nil
@@ -1691,9 +2748,16 @@ struct BureauScreen: View {
         .onDisappear { stop() }
     }
 
+    /// The phone's buttons over the desk, in Liquid Glass (iOS 26; a dark disc before): the pointer's mode and the
+    /// keyboard only; Settings are in the Dock.
+    @ViewBuilder
     private func circle(_ symbol: String) -> some View {
-        Image(systemName: symbol).font(.system(size: 15, weight: .medium)).foregroundStyle(.white.opacity(0.9))
-            .frame(width: 38, height: 38).background(.black.opacity(0.45), in: Circle())
+        let glyph = Image(systemName: symbol).font(.system(size: 15, weight: .medium)).frame(width: 40, height: 40)
+        if #available(iOS 26.0, *) {
+            glyph.foregroundStyle(.primary).glassEffect(.regular.interactive(), in: .circle)
+        } else {
+            glyph.foregroundStyle(.white.opacity(0.9)).background(.black.opacity(0.45), in: Circle())
+        }
     }
 
     private func start() async {
@@ -1710,8 +2774,16 @@ struct BureauScreen: View {
             BureauHub.log("the desk found no place to show")
             return
         }
+        // Touch on the phone's own screen, the pointer (the phone as a trackpad) on a display: chosen at every start,
+        // so again whenever a display comes or goes. The button switches it until the next.
+        let pointer = !onPhone
+        UserDefaults.standard.set(pointer, forKey: MacScreenUIView.trackpadKey)
+        trackpad = pointer
+        MacScreenHub.shared.view?.trackpad = pointer
+        BureauHub.log("input: \(pointer ? "pointer, on the display" : "touch, on the phone")")
         hub.begin()
         MacScreenHub.shared.bureau = hub
+        hub.view?.placeCursor()
         desk = hub.size
     }
 
