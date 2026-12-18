@@ -21,7 +21,7 @@ final class BureauSettings {
             case .general: return DeskText.t("General")
             case .appearance: return DeskText.t("Appearance")
             case .wallpaper: return DeskText.t("Wallpaper")
-            case .apps: return DeskText.t("Mac Apps")
+            case .apps: return DeskText.t("Apps")
             case .jit: return DeskText.t("JIT")
             case .memory: return DeskText.t("Memory")
             case .log: return DeskText.t("Log")
@@ -114,6 +114,18 @@ final class BureauSettings {
     var canGoForward: Bool { at < history.count - 1 }
 
     var macApps: [MacApp] { MacAppsStore.shared.apps.filter { $0.url.pathExtension.lowercased() == "app" } }
+
+    /// A row of Settings › Apps: a Mac app brought in, or World of Warcraft when it is on this iPhone.
+    enum AppRow {
+        case mac(MacApp), game
+        var name: String { if case .mac(let a) = self { return a.name } else { return "World of Warcraft" } }
+        var sizeKey: String { if case .mac(let a) = self { return a.url.path } else { return "wow" } }
+    }
+
+    /// The Mac apps, then the game: everything in the Dock that can be taken off this iPhone.
+    var appRows: [AppRow] { macApps.map(AppRow.mac) + (WoWFiles.installed ? [.game] : []) }
+
+    private var gameIcon: UIImage?
 
     private func icon(_ url: URL) -> UIImage? {
         if let i = appIcons[url] { return i }
@@ -270,7 +282,7 @@ final class BureauSettings {
 
         case .apps:
             section(DeskText.t("Apps in the Dock"))
-            let apps = macApps
+            let apps = appRows
             let rowH: CGFloat = 44
             let listH = max(rowH, CGFloat(apps.count) * rowH)
             let box = CGRect(x: x, y: y, width: w, height: listH + 30)
@@ -279,9 +291,18 @@ final class BureauSettings {
                 out.append(.row(label: DeskText.t("No Mac apps"), value: nil, icon: nil, pane: nil, checked: false, selected: false,
                                 chevron: false, separator: true, frame: CGRect(x: x, y: y, width: w, height: rowH)))
             }
+            let sizes = MacAppsStore.shared.sizes
             for (i, a) in apps.enumerated() {
-                out.append(.row(label: a.name, value: nil, icon: icon(a.url), pane: nil, checked: false, selected: selectedApp == i,
-                                chevron: false, separator: true, frame: CGRect(x: x, y: y + CGFloat(i) * rowH, width: w, height: rowH)))
+                let image: UIImage?
+                switch a {
+                case .mac(let m): image = icon(m.url)
+                case .game:
+                    if gameIcon == nil { gameIcon = BureauUIView.gameIcon() }
+                    image = gameIcon
+                }
+                out.append(.row(label: a.name, value: sizes[a.sizeKey].map { ByteText.string($0) }, icon: image, pane: nil,
+                                checked: false, selected: selectedApp == i, chevron: false, separator: true,
+                                frame: CGRect(x: x, y: y + CGFloat(i) * rowH, width: w, height: rowH)))
             }
             out.append(.plusMinus(plus: CGRect(x: x + 8, y: y + listH + 4, width: 24, height: 22),
                                   minus: CGRect(x: x + 34, y: y + listH + 4, width: 24, height: 22),
@@ -344,7 +365,7 @@ final class BureauSettings {
             case .row(let label, _, _, let pane, _, _, _, _, let f) where f.contains(c):
                 if let pane { return (Action.page(pane), f) }
                 if page == .language, let l = DeskText.languages.first(where: { $0.name == label }) { return (Action.language(l.id), f) }
-                if page == .apps, let i = macApps.firstIndex(where: { $0.name == label }) { return (Action.selectApp(i), f) }
+                if page == .apps, let i = appRows.firstIndex(where: { $0.name == label }) { return (Action.selectApp(i), f) }
             case .mode(let a, _, let f) where f.insetBy(dx: -4, dy: -4).contains(c): return (Action.appearance(a), f)
             case .slider(_, let f) where f.insetBy(dx: -6, dy: -6).contains(c): return (Action.glass, f)
             case .tile(let id, _, _, let f) where f.insetBy(dx: -3, dy: -3).contains(c): return (Action.wallpaper(id), f)
@@ -388,12 +409,19 @@ final class BureauSettings {
         case .selectApp(let i): selectedApp = i
         case .addApp: NotificationCenter.default.post(name: BureauHub.phoneAction, object: "app")
         case .removeApp:
-            let apps = macApps
-            guard let i = selectedApp, i < apps.count else { return }
-            BureauHub.log("Settings: removes \(apps[i].name)")
-            BureauHub.shared.quitApp(at: apps[i].url) // it can't keep running from what is deleted
-            MacAppsStore.shared.delete(apps[i])
-            selectedApp = nil
+            let rows = appRows
+            guard let i = selectedApp, i < rows.count else { return }
+            switch rows[i] {
+            case .mac(let app):
+                BureauHub.log("Settings: removes \(app.name)")
+                BureauHub.shared.quitApp(at: app.url) // it can't keep running from what is deleted
+                MacAppsStore.shared.delete(app)
+                selectedApp = nil
+            case .game:
+                // Tens of gigabytes to copy again from the Mac: the iPhone asks first.
+                BureauHub.log("Settings: asks before removing World of Warcraft")
+                NotificationCenter.default.post(name: BureauHub.phoneAction, object: "deleteGame")
+            }
         case .setUpJIT: NotificationCenter.default.post(name: BureauHub.phoneAction, object: "jit")
         case .shareLog: NotificationCenter.default.post(name: BureauHub.phoneAction, object: "log")
         }
@@ -440,7 +468,7 @@ final class BureauSettings {
         page = p
         scroll = 0
         selectedApp = nil
-        if p == .apps { MacAppsStore.shared.reload() }
+        if p == .apps { MacAppsStore.shared.reload(measuring: true) }
         onChange?()
     }
 

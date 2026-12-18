@@ -482,7 +482,7 @@ final class BureauHub {
         for app in MacAppsStore.shared.apps where app.url.pathExtension.lowercased() == "app" {
             items.append(BureauDockItem(key: app.url.path, name: app.name, app: app))
         }
-        if WoWFiles.home != nil { items.append(BureauDockItem(key: "wow", name: "World of Warcraft", app: nil)) }
+        if WoWFiles.installed { items.append(BureauDockItem(key: "wow", name: "World of Warcraft", app: nil)) }
         items.append(BureauDockItem(key: "settings", name: "Settings", app: nil))
         items.append(BureauDockItem(key: "downloads", name: "Downloads", app: nil))
         return items
@@ -1208,6 +1208,11 @@ final class BureauHub {
     /// A Mac app quit, if it runs (before it is deleted).
     func quitApp(at url: URL) {
         for e in entries where e.kind == .mac && e.key == url.path { close(e) }
+    }
+
+    /// The game closed, before its files go (Settings › Apps).
+    func quitGame() {
+        for e in entries where e.kind == .wow { close(e) }
     }
 
     private func quit(dockItem i: Int) {
@@ -2490,14 +2495,18 @@ final class BureauUIView: UIView {
         case "files": image = DeskIcons.own("finder") ?? DeskIcons.files
         case "browser": image = DeskIcons.own("safari") ?? DeskIcons.browser
         case "settings": image = DeskIcons.own("settings") ?? DeskIcons.settings
-        case "wow":
-            let icns = Bundle.main.builtInPlugInsURL?.appendingPathComponent("HengeWoWProcess.appex/wow.icns")
-            image = DeskIcons.own("game") ?? icns.flatMap { Self.icns($0) } ?? DeskIcons.game
+        case "wow": image = Self.gameIcon()
         default:
             image = item.app.flatMap { Self.appIcon($0.url) } ?? Self.symbolIcon("app.fill", background: UIColor(white: 0.35, alpha: 1))
         }
         iconCache[item.key] = image
         return image
+    }
+
+    /// World of Warcraft's icon: the Mac's, copied at install, or the one shipped with its process.
+    static func gameIcon() -> UIImage? {
+        let icns = Bundle.main.builtInPlugInsURL?.appendingPathComponent("HengeWoWProcess.appex/wow.icns")
+        return DeskIcons.own("game") ?? icns.flatMap { Self.icns($0) } ?? DeskIcons.game
     }
 
     /// A Mac app's icon: its .icns (CFBundleIconFile), read by ImageIO.
@@ -3129,6 +3138,8 @@ struct BureauScreen: View {
     @State private var photo: PhotosPickerItem?
     @State private var pickingApp = false
     @State private var sharingLog = false
+    /// Settings › Apps asked to take World of Warcraft off this iPhone: the iPhone asks first.
+    @State private var deletingGame = false
     /// A page the browser's share button gives to iOS's share sheet.
     @State private var sharingURL: URL?
     @ObservedObject private var jit = JITCoordinator.shared
@@ -3152,6 +3163,12 @@ struct BureauScreen: View {
             if case .success(let url) = result { MacAppsStore.shared.bring(in: url) }
         }
         .sheet(isPresented: $jit.showSetup) { JITSetupFlow() }
+        .alert(DeskText.t("game.delete.title"), isPresented: $deletingGame) {
+            Button(DeskText.t("Delete"), role: .destructive) { deleteGame() }
+            Button(DeskText.t("Cancel"), role: .cancel) { BureauHub.log("World of Warcraft kept") }
+        } message: {
+            Text(DeskText.t("game.delete.message"))
+        }
         .sheet(isPresented: $sharingLog) { BureauShareSheet(items: [HengeLog.logFileURL]) }
         .sheet(isPresented: Binding(get: { sharingURL != nil }, set: { if !$0 { sharingURL = nil } })) {
             BureauShareSheet(items: [sharingURL as Any])
@@ -3173,6 +3190,7 @@ struct BureauScreen: View {
             case "app": pickingApp = true
             case "jit": jit.showSetup = true
             case "log": sharingLog = true
+            case "deleteGame": deletingGame = true
             case "share": sharingURL = note.userInfo?["url"] as? URL
             default: break
             }
@@ -3184,6 +3202,19 @@ struct BureauScreen: View {
             generation += 1
         }
         .onDisappear { stop() }
+    }
+
+    /// World of Warcraft taken off this iPhone, as an app deleted: closed first, then its files, then the Dock and
+    /// Settings › Apps without it.
+    private func deleteGame() {
+        BureauHub.shared.quitGame()
+        Task {
+            try? await Task.sleep(nanoseconds: 500_000_000) // its process lets go of its files
+            let freed = await Task.detached(priority: .userInitiated) { WoWFiles.delete() }.value
+            BureauHub.log("World of Warcraft deleted from Settings › Apps: \(ByteText.string(freed)) freed")
+            BureauHub.shared.tick()
+            MacAppsStore.shared.reload(measuring: true)
+        }
     }
 
     /// Touch or the pointer for the phone's fingers, from the button's menu (the phone's or the desk's).

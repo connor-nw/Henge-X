@@ -7,7 +7,7 @@ import Foundation
 /// Documents/ like the Mac's install (.build.info, Data/, the game's _<flavor>_ folder with .flavor.info and
 /// WTF/Config.wtf). The game streams the rest of its data from Blizzard into Documents/Data as it plays.
 ///
-/// The Mac puts the first files in Henge X's Documents/WoW-seed (~/Downloads/copier-wow-henge.sh: devicectl writes
+/// The Mac puts the first files in Zereth's Documents/WoW-seed (~/Claude-atelier/copier-wow-henge.sh: devicectl writes
 /// only an app's own container); the next start of the game moves them here, over what was here.
 enum WoWFiles {
     static let flavor = "retail"
@@ -17,9 +17,7 @@ enum WoWFiles {
 
     /// The game's home in the app group's container (made with its Documents/, Library/ and tmp/), nil without one.
     static var home: URL? {
-        guard let id = Bundle.main.bundleIdentifier,
-              let group = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group." + id) else { return nil }
-        let home = group.appendingPathComponent("WoW", isDirectory: true)
+        guard let home = homeURL else { return nil }
         for sub in ["Documents", "Library/spgames", "tmp"] {
             try? FileManager.default.createDirectory(at: home.appendingPathComponent(sub), withIntermediateDirectories: true)
         }
@@ -28,12 +26,62 @@ enum WoWFiles {
 
     static func client(in home: URL) -> URL { home.appendingPathComponent("Library/spgames/wow-\(flavor)") }
 
+    /// The game's home without making it, nil without an app group.
+    static var homeURL: URL? {
+        guard let id = Bundle.main.bundleIdentifier,
+              let group = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: "group." + id) else { return nil }
+        return group.appendingPathComponent("WoW", isDirectory: true)
+    }
+
+    /// What the Mac sent that the game hasn't taken in yet.
+    static var seedURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent(seedName, isDirectory: true)
+    }
+
+    /// The game is on this iPhone: its client, or what the Mac sent for it. As an app is installed or not, it decides
+    /// whether the game is in the Dock and in Settings › Apps.
+    static var installed: Bool {
+        guard let home = homeURL else { return false }
+        let fm = FileManager.default
+        return fm.fileExists(atPath: client(in: home).path) || fm.fileExists(atPath: seedURL.path)
+    }
+
+    /// What the game takes on this iPhone (its home and what the Mac sent), in bytes. Off the main thread.
+    static func size() -> Int64 {
+        [homeURL, seedURL].compactMap { $0 }.reduce(0) { $0 + allocated($1) }
+    }
+
+    /// The game taken off this iPhone, as an app deleted: its client, the data it streamed, its settings and add-ons
+    /// (WTF, Interface), and what the Mac sent. Copying it from the Mac puts it back. Off the main thread; says how
+    /// many bytes went.
+    @discardableResult
+    static func delete() -> Int64 {
+        let fm = FileManager.default
+        var freed: Int64 = 0
+        for url in [homeURL, seedURL].compactMap({ $0 }) where fm.fileExists(atPath: url.path) {
+            let n = allocated(url)
+            do { try fm.removeItem(at: url); freed += n } catch { log("could not delete \(url.lastPathComponent): \(error.localizedDescription)") }
+        }
+        log("deleted from this iPhone: \(freed / 1_000_000) MB")
+        return freed
+    }
+
+    /// A folder's size on disk, everything in it.
+    static func allocated(_ url: URL) -> Int64 {
+        var total: Int64 = 0
+        guard let walker = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.totalFileAllocatedSizeKey]) else { return 0 }
+        for case let f as URL in walker {
+            total += Int64((try? f.resourceValues(forKeys: [.totalFileAllocatedSizeKey]))?.totalFileAllocatedSize ?? 0)
+        }
+        return total
+    }
+
     /// Moves what the Mac sent (Documents/WoW-seed) into the game's home, each file over the one there, and says how
     /// many. Off the main thread.
     @discardableResult
     static func takeSeed(into home: URL) -> Int {
         let fm = FileManager.default
-        let seed = fm.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent(seedName, isDirectory: true)
+        let seed = seedURL
         // Tidies what the version of 14/12/2026 19:37 moved to the wrong place (paths cut 8 characters short).
         try? fm.removeItem(at: home.appendingPathComponent("oW-seed"))
         guard let walker = fm.enumerator(at: seed, includingPropertiesForKeys: [.isDirectoryKey]) else { return 0 }

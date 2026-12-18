@@ -81,13 +81,16 @@ final class MacAppsStore: ObservableObject {
     @Published private(set) var apps: [MacApp] = []
     @Published var busy: String?
     @Published var problem: String?
+    /// What each app takes on this iPhone, by its path ("wow" for the game), measured when Settings › Apps opens.
+    @Published private(set) var sizes: [String: Int64] = [:]
 
     static var folder: URL {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         return docs.appendingPathComponent("Mac Apps", isDirectory: true)
     }
 
-    func reload() {
+    /// The apps brought in, read again; with `measuring`, what each takes too (Settings › Apps).
+    func reload(measuring: Bool = false) {
         let folder = Self.folder
         Task.detached(priority: .userInitiated) {
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -95,7 +98,22 @@ final class MacAppsStore: ObservableObject {
             let found = items.filter { !$0.lastPathComponent.hasPrefix(".") && $0.pathExtension != "txt" }
                 .compactMap(MacApp.init(url:))
                 .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-            await MainActor.run { self.apps = found }
+            await MainActor.run {
+                self.apps = found
+                if measuring { self.measure() }
+            }
+        }
+    }
+
+    /// Measures what each app and the game take, off the main thread (the game's data is tens of thousands of files).
+    func measure() {
+        let urls = self.apps.map(\.url)
+        Task.detached(priority: .utility) {
+            var found: [String: Int64] = [:]
+            for url in urls { found[url.path] = WoWFiles.allocated(url) }
+            if WoWFiles.installed { found["wow"] = WoWFiles.size() }
+            let done = found
+            await MainActor.run { self.sizes = done }
         }
     }
 
