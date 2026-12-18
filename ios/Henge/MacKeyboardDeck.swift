@@ -36,7 +36,7 @@ enum LayoutAspect: String, CaseIterable, Identifiable {
 
     static let key = "hengex.layout.aspect"
     var id: String { rawValue }
-    var title: String { self == .classic ? "Henge classic" : "Henge X" }
+    var title: String { self == .classic ? "Henge classic" : "Zereth" }
 }
 
 /// Settings › macOS Deck: how the deck under the Mac looks. Henge X is the current deck (iOS dark mode
@@ -49,7 +49,7 @@ enum DeckStyle: String, CaseIterable, Identifiable {
 
     static let key = "hengex.deck.style"
     var id: String { rawValue }
-    var title: String { self == .hengeX ? "Henge X" : "Henge ALT" }
+    var title: String { self == .hengeX ? "Zereth" : "Henge ALT" }
 }
 
 /// Henge ALT's colours, measured in the video's sharpest frame (a vertical profile through a key, the

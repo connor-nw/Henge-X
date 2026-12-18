@@ -80,7 +80,7 @@ import UserNotifications
         guard Self.isSupported, !active, session == nil else { return }
         var error: UnsafeMutablePointer<CChar>?
         guard let session = husk_rppairing_new(Self.hostName, &error) else {
-            fail(Self.take(error) ?? "Henge X could not open its pairing port.")
+            fail(Self.take(error) ?? "Zereth could not open its pairing port.")
             return
         }
         self.session = session
@@ -141,12 +141,12 @@ import UserNotifications
         log("code shown")
         #if compiler(>=6.2)
         if #available(iOS 26.0, *), let task = continued as? BGContinuedProcessingTask {
-            task.updateTitle("Pairing code \(pin)", subtitle: "Enter it on this \(Self.deviceKind) to pair with Henge X")
+            task.updateTitle("Pairing code \(pin)", subtitle: "Enter it on this \(Self.deviceKind) to pair with Zereth")
             task.progress.completedUnitCount = 1
         }
         #endif
         if UIApplication.shared.applicationState != .active {
-            notify("Henge X pairing code: \(pin)", body: "Enter this code on your \(Self.deviceKind) to finish pairing.")
+            notify("Zereth pairing code: \(pin)", body: "Enter this code on your \(Self.deviceKind) to finish pairing.")
         }
     }
 
@@ -164,11 +164,11 @@ import UserNotifications
                 phase = .paired(device: device ?? "this \(Self.deviceKind)")
                 log("paired")
                 if UIApplication.shared.applicationState != .active {
-                    notify("Paired with Henge X", body: "Return to Henge X to finish setting up JIT.")
+                    notify("Paired with Zereth", body: "Return to Zereth to finish setting up JIT.")
                 }
                 endBackground(success: true)
             } catch {
-                fail("Pairing finished, but Henge X could not save the pairing file.")
+                fail("Pairing finished, but Zereth could not save the pairing file.")
             }
         case 2:
             endBackground(success: false)
@@ -225,8 +225,8 @@ import UserNotifications
         guard active else { return }
         log("advertising failed error=\(error)")
         fail(error == DNSServiceErrorType(kDNSServiceErr_PolicyDenied)
-             ? "Henge X needs Local Network access to pair. Allow it in Settings › Apps › Henge X, then try again."
-             : "Henge X could not announce itself on the local network. Check that Wi-Fi is on, then try again.")
+             ? "Zereth needs Local Network access to pair. Allow it in Settings › Apps › Zereth, then try again."
+             : "Zereth could not announce itself on the local network. Check that Wi-Fi is on, then try again.")
     }
 
     private func stopAdvertising() {
@@ -244,11 +244,11 @@ import UserNotifications
     }
 
     private func beginBackground() {
-        grace = UIApplication.shared.beginBackgroundTask(withName: "Henge X pairing") {
+        grace = UIApplication.shared.beginBackgroundTask(withName: "Zereth pairing") {
             MainActor.assumeIsolated {
                 let pairing = OnDevicePairing.shared
                 if pairing.continued == nil && pairing.active {
-                    pairing.cancel(reason: "iOS stopped Henge X in the background before pairing finished. "
+                    pairing.cancel(reason: "iOS stopped Zereth in the background before pairing finished. "
                                          + "Try again, and pair from Settings straight away.")
                 }
                 pairing.endGrace()
@@ -273,7 +273,7 @@ import UserNotifications
             guard ok else { log("register refused"); backgroundLimited = true; return }
             registered = identifier
         }
-        let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: "Pairing with Henge X",
+        let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: "Pairing with Zereth",
                                                        subtitle: "Settings › Privacy & Security › Developer Mode")
         request.strategy = .fail
         do {
@@ -291,7 +291,7 @@ import UserNotifications
         continued = task
         task.progress.totalUnitCount = 2
         if case .pin(let pin) = phase {
-            task.updateTitle("Pairing code \(pin)", subtitle: "Enter it on this \(Self.deviceKind) to pair with Henge X")
+            task.updateTitle("Pairing code \(pin)", subtitle: "Enter it on this \(Self.deviceKind) to pair with Zereth")
             task.progress.completedUnitCount = 1
         }
         task.expirationHandler = {

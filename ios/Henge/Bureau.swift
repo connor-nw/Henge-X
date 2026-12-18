@@ -1426,7 +1426,7 @@ final class BureauFiles {
             p.append(Place(name: "Downloads", symbol: "arrow.down.circle.fill", url: home.appendingPathComponent("Downloads")))
         }
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        p.append(Place(name: "Henge X", symbol: "iphone", url: docs))
+        p.append(Place(name: "Zereth", symbol: "iphone", url: docs))
         places = p
         if folder == nil, let start = p.first(where: { $0.name == "Downloads" }) ?? p.first { go(start.url) } else { load() }
     }
@@ -2832,7 +2832,7 @@ final class BureauFilesView: UIView {
                 DeskPalette.chosen.setFill()
                 UIBezierPath(roundedRect: row, cornerRadius: 7 * k).fill()
             }
-            symbol(place.symbol, color: place.name == "Henge X" ? Self.grey : Self.blue,
+            symbol(place.symbol, color: place.name == "Zereth" ? Self.grey : Self.blue,
                    in: CGRect(x: 16 * k, y: row.midY - 8 * k, width: 16 * k, height: 16 * k))
             (DeskText.t(place.name) as NSString).draw(at: CGPoint(x: 42 * k, y: row.midY - 8.5 * k),
                                           withAttributes: [.font: font(13, here ? .semibold : .regular), .foregroundColor: Self.ink])

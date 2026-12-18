@@ -70,11 +70,11 @@ final class MacProcess: ObservableObject {
         contextID = 0
         guard let url = Bundle.main.builtInPlugInsURL?.appendingPathComponent(extensionFile),
               let identifier = Bundle(url: url)?.bundleIdentifier else {
-            fail("This installation has no Mac process extension. Reinstall Henge X and keep its app extensions.")
+            fail("This installation has no Mac process extension. Reinstall Zereth and keep its app extensions.")
             return
         }
         guard let port = listen() else {
-            fail("Henge X could not open a loopback port for the app's process.")
+            fail("Zereth could not open a loopback port for the app's process.")
             return
         }
         if NSClassFromString("NSExtension") == nil {
@@ -121,7 +121,7 @@ final class MacProcess: ObservableObject {
                 return
             }
             guard let hostClass = Self.ensureHostClass() else {
-                fail("Henge X has no host view controller class for this kind of extension.")
+                fail("Zereth has no host view controller class for this kind of extension.")
                 return
             }
             Self.log("own window: host class \(hostClass)")
@@ -541,7 +541,7 @@ struct MacProcessTestView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 20) {
-                Text("Henge X starts a second process, turns on JIT in it, and shows what it draws below. If a blue panel appears that says \"JIT: works\", a Mac app can run in a process of its own.")
+                Text("Zereth starts a second process, turns on JIT in it, and shows what it draws below. If a blue panel appears that says \"JIT: works\", a Mac app can run in a process of its own.")
                     .font(.footnote).foregroundStyle(.secondary)
                 HostedContextView(contextID: test.contextID)
                     .frame(width: 480, height: 270)

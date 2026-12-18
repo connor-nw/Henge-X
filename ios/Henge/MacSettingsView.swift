@@ -155,7 +155,7 @@ struct MacSettingsView: View {
         VStack(spacing: 0) {
             if let name = machines.exporting {
                 VStack(alignment: .leading, spacing: 9) {
-                    Text("Exporting \(name)… keep Henge X open").font(.system(size: 15))
+                    Text("Exporting \(name)… keep Zereth open").font(.system(size: 15))
                     DeskBar(fraction: machines.exported)
                 }
                 .padding(17)
@@ -165,9 +165,9 @@ struct MacSettingsView: View {
             if let folder = machines.lastExport {
                 divider
                 VStack(alignment: .leading, spacing: 8) {
-                    Text("Saved in Files, under Henge X, Exports, \(folder.lastPathComponent). Deleting Henge X deletes it too, so move it somewhere else first.")
+                    Text("Saved in Files, under Zereth, Exports, \(folder.lastPathComponent). Deleting Zereth deletes it too, so move it somewhere else first.")
                         .font(.system(size: 13)).foregroundStyle(Desk.dim)
-                    Button("Move Out of Henge X…") { movingExport = true }
+                    Button("Move Out of Zereth…") { movingExport = true }
                         .font(.system(size: 15, weight: .semibold)).foregroundStyle(Desk.accentLight)
                 }
                 .padding(17)

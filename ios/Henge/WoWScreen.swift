@@ -90,8 +90,8 @@ struct WoWScreen: View {
         let display = WoWExternal.shared.screen
         let (home, hasClient) = await Task.detached(priority: .userInitiated) { WoWFiles.prepare() }.value
         guard let home, hasClient else {
-            status = home == nil ? "Henge X has no shared folder for the game (no app group)."
-                                 : "World of Warcraft isn't in Henge X yet: copy it from the Mac first."
+            status = home == nil ? "Zereth has no shared folder for the game (no app group)."
+                                 : "World of Warcraft isn't in Zereth yet: copy it from the Mac first."
             return
         }
         var extra: [String: Any] = ["flavor": flavor, "home": home.path, "scene": true]

@@ -91,7 +91,7 @@ static void addons_place(NSString *flavor) {
             NSString *file = [NSString stringWithFormat:@"%@/%@.%@", name, name, ext];
             NSData *bytes = [NSData dataWithContentsOfFile:[addons stringByAppendingPathComponent:file]];
             if (!bytes) {
-                [failed addObject:[file stringByAppendingString:@" (not in Henge X)"]];
+                [failed addObject:[file stringByAppendingString:@" (not in Zereth)"]];
                 continue;
             }
             NSString *dest = [game stringByAppendingPathComponent:[@"Interface/AddOns" stringByAppendingPathComponent:file]];
@@ -320,7 +320,7 @@ static int guest_main(NSString *path, int argc, const char **argv) {
     g_map = m;
     if (!g_map.count) {
         hpl_say(@"guest: FAIL: no rewrite-map.txt in this extension");
-        hpl_status(@"This installation of Henge X has no WoW shims.");
+        hpl_status(@"This installation of Zereth has no WoW shims.");
         return 1;
     }
     char err[512];
@@ -405,7 +405,7 @@ static void keyboard_focus(int has, double x, double y, double w, double h) {
 static void want_keyboard(void) {
     void (*set)(void (*)(int, double, double, double, double)) = appkit_symbol("sp_hosted_set_keyboard");
     if (set) set(keyboard_focus);
-    else hpl_say(@"keyboard: this libspAppKit can't tell Henge X when a box has focus");
+    else hpl_say(@"keyboard: this libspAppKit can't tell Zereth when a box has focus");
 }
 
 static void handle(NSArray<NSString *> *f) {
@@ -463,7 +463,7 @@ static void start_in_scene(NSString *flavor, NSString *client, NSString *name, i
     for (CFAbsoluteTime end = CFAbsoluteTimeGetCurrent() + 15; CFAbsoluteTimeGetCurrent() < end; pump(0.05))
         if ((scene = g_controller.viewIfLoaded.window.windowScene)) break;
     if (!scene) {
-        hpl_say(@"FAIL: Henge X never showed this process's view controller");
+        hpl_say(@"FAIL: Zereth never showed this process's view controller");
         hpl_status(@"The game's window didn't appear.");
         return;
     }
@@ -471,7 +471,7 @@ static void start_in_scene(NSString *flavor, NSString *client, NSString *name, i
     void (*loading)(const char *) = appkit_symbol("sp_uikit_loading");
     if (!begin) {
         hpl_say(@"FAIL: libspAppKit has no hosted scene mode");
-        hpl_status(@"This installation of Henge X has old WoW shims.");
+        hpl_status(@"This installation of Zereth has old WoW shims.");
         return;
     }
     begin(scene);
@@ -533,7 +533,7 @@ static void run(NSDictionary *info) {
     NSString *sys = [g_frameworks stringByAppendingPathComponent:@"libspSystem.dylib"];
     if (!dlopen(sys.fileSystemRepresentation, RTLD_NOW)) {
         hpl_say(@"FAIL: libspSystem: %s", dlerror());
-        hpl_status(@"This installation of Henge X has no WoW shims.");
+        hpl_status(@"This installation of Zereth has no WoW shims.");
         hpl_read_input(^(NSArray<NSString *> *f) { handle(f); });
     }
     g_appkit = dlopen([g_frameworks stringByAppendingPathComponent:@"libspAppKit.dylib"].fileSystemRepresentation, RTLD_NOW);
@@ -542,7 +542,7 @@ static void run(NSDictionary *info) {
     NSString *client = home_path([@"Library/spgames/wow-" stringByAppendingString:flavor]);
     if (![NSFileManager.defaultManager fileExistsAtPath:client]) {
         hpl_say(@"no client at %@", client);
-        hpl_status(@"World of Warcraft isn't in Henge X yet: copy it from the Mac first.");
+        hpl_status(@"World of Warcraft isn't in Zereth yet: copy it from the Mac first.");
         hpl_read_input(^(NSArray<NSString *> *f) { handle(f); });
     }
     NSDictionary *entry = flavor_entry(flavor);
@@ -661,7 +661,7 @@ static void watch_controllers(void) {
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
-    hpl_say(@"shown in Henge X: %.0fx%.0f pt, scene %@", self.view.bounds.size.width, self.view.bounds.size.height,
+    hpl_say(@"shown in Zereth: %.0fx%.0f pt, scene %@", self.view.bounds.size.width, self.view.bounds.size.height,
             NSStringFromClass(self.view.window.windowScene.class));
 }
 

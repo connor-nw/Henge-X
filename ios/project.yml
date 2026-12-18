@@ -1,7 +1,8 @@
 name: Henge
-# Henge X: the project keeps Henge's internal names (target Henge, Henge.xcodeproj, henge_* in C), as
-# WindowsiOS X kept WindowsiOS's. What the user sees is Henge X: the display name (Info.plist), the bundle
-# ID below, the icon (Henge/Assets.xcassets/AppIcon.appiconset, tools/icon/render_macos.py) and the IPA name.
+# Zereth, Connor's fork of Henge X: the project keeps Henge's internal names (target Henge, Henge.xcodeproj,
+# henge_* in C) and Henge X's bundle ID below, so an update keeps the app's data, JIT pairing and sign-ins.
+# What the user sees is Zereth: the display name (Info.plist), the icon (Henge/Assets.xcassets/AppIcon.appiconset,
+# drawn in tools/icon) and the app's texts.
 # Signing is not tied to anyone's team: set HENGEX_TEAM_ID in the environment (xcodegen expands ${VAR})
 # or build unsigned and sideload (.github/workflows/build-ipa.yml).
 options:

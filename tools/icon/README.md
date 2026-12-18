@@ -1,14 +1,13 @@
 # App icon
 
-Henge X's icon is made as WindowsiOS X's (its `tools/icon/render_windows.py`), which follows Husk's icon:
-Husk drew Android's head as Apple's apple, WindowsiOS X gave Windows' four panes Apple's bite and leaf, and
-here a macOS window — rounded corners, title bar, the three traffic lights — gets the bite and the leaf.
-Same glass look, same rounded square and the same leaf, in macOS's violet and blue.
+Zereth's icon is a black Mac window on ivory with a lozenge of light inside it: the Founders' light, a
+white core fading into pale gold.
 
-    python3 tools/icon/render_macos.py tools/icon/husk_leaf.json tools/icon/squircle.png ios/Henge/Assets.xcassets/AppIcon.appiconset
+    python3 tools/icon/render.py
 
-- `husk_leaf.json` — the leaf path from Husk's `shape.json`.
-- `squircle.png` — Husk's `Icon-Default.png`; only its alpha (the rounded square) is used.
+- `zereth.svg` — the icon (light), opaque and full bleed: iOS rounds the corners.
+- `zereth-dark.svg` — the dark variant: the same window drawn in ivory on black.
 
-Writes `Icon-Default.png`, `Icon-Dark.png` and `Icon-Tinted.png` (1024 px). Needs numpy, scipy and Pillow.
-`docs/icon.png` is `Icon-Default.png` at 512 px.
+Writes `Icon-Default.png`, `Icon-Dark.png` and `Icon-Tinted.png` (1024 px, the tinted one is the dark one in
+grey, which iOS tints by brightness) into `ios/Henge/Assets.xcassets/AppIcon.appiconset`, and `docs/icon.png`
+(512 px, corners rounded) for the README. Needs `rsvg-convert` and Pillow.

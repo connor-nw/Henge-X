@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<!-- Zereth, dark: the same window drawn in ivory on black, lit from inside. -->
+<defs><radialGradient id="bg" cx="50%" cy="36%" r="78%"><stop offset="0" stop-color="#1D232C"/><stop offset="1" stop-color="#050607"/></radialGradient>
+<radialGradient id="glow" cx="50%" cy="60%" r="58%"><stop offset="0" stop-color="#FFF6DE" stop-opacity=".5"/><stop offset=".18" stop-color="#F6E3B4" stop-opacity=".4"/><stop offset=".38" stop-color="#E9CC86" stop-opacity=".26"/><stop offset=".6" stop-color="#E9CC86" stop-opacity=".12"/><stop offset=".8" stop-color="#E9CC86" stop-opacity=".04"/><stop offset="1" stop-color="#E9CC86" stop-opacity="0"/></radialGradient>
+<clipPath id="clip"><rect x="196" y="250" width="632" height="524" rx="64"/></clipPath>
+<filter id="halo" color-interpolation-filters="sRGB" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="14"/></filter></defs>
+<rect width="1024" height="1024" fill="url(#bg)"/>
+<g transform="matrix(1.2326 0 0 1.2326 -119.09 -119.09)">
+<g clip-path="url(#clip)"><rect x="196" y="250" width="632" height="524" fill="url(#glow)"/>
+<path d="M512 432L600 562L512 692L424 562Z" fill="none" stroke="#E9CC86" stroke-width="38" stroke-linejoin="round" opacity=".75" filter="url(#halo)"/></g>
+<rect x="196" y="250" width="632" height="524" rx="64" fill="none" stroke="#ECE4D4" stroke-width="18"/>
+<path d="M196 350H828" stroke="#ECE4D4" stroke-width="12"/>
+<circle cx="256" cy="300" r="16" fill="#ECE4D4"/><circle cx="306" cy="300" r="16" fill="#ECE4D4" opacity=".55"/>
+<path d="M512 432L600 562L512 692L424 562Z" fill="none" stroke="#F7EBCB" stroke-width="18" stroke-linejoin="round"/>
+<circle cx="512" cy="562" r="30" fill="#FFFFFF"/>
+</g>
+</svg>

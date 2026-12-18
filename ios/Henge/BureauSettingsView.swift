@@ -169,7 +169,7 @@ final class BureauSettingsView: UIView {
             icon.draw(in: pic)
             ctx?.restoreGState()
         }
-        ("Henge X" as NSString).draw(at: CGPoint(x: pic.maxX + 10 * k, y: acc.midY - 17 * k),
+        ("Zereth" as NSString).draw(at: CGPoint(x: pic.maxX + 10 * k, y: acc.midY - 17 * k),
                                      withAttributes: [.font: font(13, .semibold), .foregroundColor: Self.ink])
         (HengeLog.deviceModel as NSString).draw(at: CGPoint(x: pic.maxX + 10 * k, y: acc.midY + 1 * k),
                                                withAttributes: [.font: font(11, .regular), .foregroundColor: Self.grey])

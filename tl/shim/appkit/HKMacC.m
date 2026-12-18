@@ -927,7 +927,7 @@ static int32_t hk_hal_value(uint32_t obj, const HKAOPA *a, uint8_t *v, uint32_t 
         case 'livn': case 'dflt': case 'sflt': HK_U32(1);
         case 'akin': HK_U32(kHKHALDevice);
         case 'volm': *(float *)v = 1.0f, *n = 4; return 0;
-        case 'lnam': case 'lmak': case 'uid ': case 'muid': HK_STR("Henge X");
+        case 'lnam': case 'lmak': case 'uid ': case 'muid': HK_STR("Zereth");
         }
     } else if (obj == kHKHALStream) {
         switch (a->selector) {

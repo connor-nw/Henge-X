@@ -158,13 +158,13 @@ void hpl_read_input(void (^handle)(NSArray<NSString *> *fields)) {
             if (!line.length) continue;
             NSArray<NSString *> *fields = [line componentsSeparatedByString:@" "];
             if ([fields.firstObject isEqualToString:@"quit"]) {
-                hpl_say(@"Henge X asked this process to end");
+                hpl_say(@"Zereth asked this process to end");
                 exit(0);
             }
             handle(fields);
         }
         [pending replaceBytesInRange:NSMakeRange(0, start) withBytes:NULL length:0];
     }
-    fprintf(stderr, "henge-process: Henge X closed the connection; ending\n");
+    fprintf(stderr, "henge-process: Zereth closed the connection; ending\n");
     exit(0);
 }

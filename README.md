@@ -1,6 +1,24 @@
 <div align="center">
 
-<img src="ios/Henge/Assets.xcassets/AppIcon.appiconset/Icon-Default.png" width="140" height="140" alt="Icona di Henge X">
+<img src="docs/icon.png" width="140" height="140" alt="Zereth's icon">
+
+# Zereth
+
+**A Mac desk and World of Warcraft on the iPhone Duo.**
+
+Connor's fork of Henge X by iamgasgass, itself built on [Henge](https://github.com/Leviidev/Henge) by Leviidev.
+GPL-2.0-or-later. Games run with Slashplayed by Straw Dynamics (MIT). Every component's licence: [docs/licensing.md](docs/licensing.md).
+
+</div>
+
+Zereth keeps Henge X's bundle ID (`com.iamgasgass.hengex`) and Henge's internal names, so an update keeps the
+app's data, its JIT pairing and its sign-ins. The icon is drawn in `tools/icon` (`python3 tools/icon/render.py`).
+
+---
+
+*Henge X's README, as iamgasgass wrote it (in Italian):*
+
+<div align="center">
 
 # Henge X
 
@@ -370,7 +388,7 @@ Henge-X/
 │   │   └── Assets.xcassets/AppIcon.appiconset
 │   └── HengeJITHelper/             estensione con StikJIT (iOS 26+)
 ├── tl/            livello di traduzione per app Mac senza macOS (sperimentale)
-├── tools/         icona (icon/render_macos.py), henge-agent, script di ripristino ed esportazione
+├── tools/         icona (icon/render.py), henge-agent, script di ripristino ed esportazione
 ├── tests/         test e benchmark del motore
 ├── docs/          architettura, licenze, changelog di Henge
 ├── BUGFIX-AUDIT.md  bug corretti, voce per voce
@@ -407,7 +425,7 @@ dell'icona di Husk, nel viola di macOS. Sopra ci sono le tre varianti che iOS us
 Si rigenera con:
 
 ```sh
-python3 tools/icon/render_macos.py tools/icon/husk_leaf.json tools/icon/squircle.png ios/Henge/Assets.xcassets/AppIcon.appiconset
+python3 tools/icon/render.py
 ```
 
 ## 15. Crediti e licenze

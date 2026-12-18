@@ -196,11 +196,12 @@ final class BureauSettings {
             let version = (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "–"
             let build = (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String) ?? ""
             let ios = "\(info.majorVersion).\(info.minorVersion)" + (info.patchVersion > 0 ? ".\(info.patchVersion)" : "")
-            rows([(label: "Henge X", value: build.isEmpty ? version : "\(version) (\(build))", pane: nil, checked: false, chevron: false),
+            rows([(label: "Zereth", value: build.isEmpty ? version : "\(version) (\(build))", pane: nil, checked: false, chevron: false),
                   (label: "iOS", value: ios, pane: nil, checked: false, chevron: false),
                   (label: DeskText.t("Model"), value: HengeLog.deviceModel, pane: nil, checked: false, chevron: false),
                   (label: DeskText.t("Memory limit"), value: ByteText.string(UInt64(Entitlements.memoryLimitAtLaunch)), pane: nil,
                    checked: false, chevron: false)])
+            footnote(DeskText.t("about.credits"))
 
         case .language:
             section(DeskText.t("Language"))
@@ -258,7 +259,7 @@ final class BureauSettings {
                 section(DeskText.t("iPhone"))
                 tiles([(id: DeskTheme.deviceID, name: DeskText.t("iPhone"))])
             }
-            section(DeskText.t("Henge X"))
+            section(DeskText.t("Zereth"))
             var bundled: [(id: String, name: String)] = []
             for wp in DeskTheme.wallpapers where wp.id != DeskTheme.deviceID { bundled.append((id: wp.id, name: DeskText.t(wp.id))) }
             tiles(bundled)
