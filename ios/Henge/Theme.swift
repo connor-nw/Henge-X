@@ -199,7 +199,10 @@ enum ByteText {
         formatter.countStyle = .file
         formatter.allowedUnits = [.useGB, .useMB]
         formatter.includesUnit = true
-        return formatter.string(fromByteCount: bytes)
+        let text = formatter.string(fromByteCount: bytes)
+        // The units in the desk's language where they differ (a French Mac writes Go and Mo).
+        guard DeskText.language == "fr" else { return text }
+        return text.replacingOccurrences(of: "GB", with: "Go").replacingOccurrences(of: "MB", with: "Mo")
     }
 
     static func string(_ bytes: UInt64) -> String {

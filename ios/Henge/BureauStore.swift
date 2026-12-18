@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import UIKit
 
-/// The Store, a window of the desk: what the Mac at home shares (StoreClient), each app on a card with its icon, what it
-/// is and weighs, and a button: Get, a progress bar while it copies, Open once it is here, Update when the Mac has
-/// another version. A search field in the toolbar keeps the apps whose names have what is typed. Removing an app is
+/// The Store, a window of the desk: the apps of the user's own Store folder in iCloud Drive (StoreClient), each on a
+/// card with its icon, what it is and weighs, and a button: Get, a bar while it downloads and unpacks, Open once it is
+/// here, Update when the folder has another version. Until a folder is chosen, a button asks the iPhone for one. A search field in the toolbar keeps the apps whose names have what is typed. Removing an app is
 /// Settings › Apps' (as on an iPhone, where the App Store doesn't delete). The desk draws it (BureauStoreView) and gives
 /// it its clicks, scrolls and keys, in the window's points from its top left.
 @MainActor
@@ -15,6 +15,7 @@ final class BureauStore {
 
     enum Button {
         case get, open, update, retry
+        /// A fraction below 0: under way, without a measure yet (the download).
         case progress(Double, String)
     }
 
@@ -23,6 +24,8 @@ final class BureauStore {
         case status(String, dot: UIColor?, CGRect)
         case card(index: Int, name: String, detail: String, warning: Bool, icon: UIImage?, button: Button, frame: CGRect)
         case note(String, CGRect)
+        /// Something to press that isn't a card's: choosing the Store's folder (a pill), or another (a link).
+        case action(String, pill: Bool, CGRect)
     }
 
     private(set) var scroll: CGFloat = 0
@@ -59,15 +62,27 @@ final class BureauStore {
         var out: [Item] = []
         let green = UIColor(red: 0.20, green: 0.78, blue: 0.35, alpha: 1)
 
+        // Where the apps come from, and changing it.
+        let change = DeskText.t("Change Folder…")
+        let changeWidth = ceil((change as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: 13)]).width) + 4
+        let line = CGRect(x: x, y: y, width: w - changeWidth - 12, height: 20)
+        let link = CGRect(x: x + w - changeWidth, y: y, width: changeWidth, height: 20)
         switch client.source {
-        case .searching:
-            out.append(.status(DeskText.t("store.searching"), dot: nil, CGRect(x: x, y: y, width: w, height: 20)))
-        case .none:
-            out.append(.status(DeskText.t("store.none"), dot: UIColor(white: 0.6, alpha: 1), CGRect(x: x, y: y, width: w, height: 20)))
-        case .found(let host):
-            let line = DeskText.t("store.source").replacingOccurrences(of: "%@", with: host)
-                + " · " + DeskText.apps(client.items.count)
-            out.append(.status(line, dot: green, CGRect(x: x, y: y, width: w, height: 20)))
+        case .noFolder:
+            out.append(.status(DeskText.t("store.nofolder"), dot: nil, CGRect(x: x, y: y, width: w, height: 20)))
+            y += 32
+            out.append(.action(DeskText.t("Choose Folder…"), pill: true, CGRect(x: x, y: y, width: 190, height: 30)))
+            y += 16
+        case .reading(let folder):
+            out.append(.status(DeskText.t("store.reading").replacingOccurrences(of: "%@", with: folder), dot: nil, line))
+            out.append(.action(change, pill: false, link))
+        case .found(let folder):
+            out.append(.status(folder + " · " + DeskText.apps(client.items.count), dot: green, line))
+            out.append(.action(change, pill: false, link))
+        case .failed(let folder, let missing):
+            out.append(.status(DeskText.t(missing ? "store.nocatalogue" : "store.unreadable").replacingOccurrences(of: "%@", with: folder),
+                               dot: UIColor.systemOrange, line))
+            out.append(.action(change, pill: false, link))
         }
         y += 34
 
@@ -79,23 +94,35 @@ final class BureauStore {
             let f = CGRect(x: x + CGFloat(n % columns) * (cw + Self.gap), y: y + CGFloat(n / columns) * (Self.cardHeight + Self.gap),
                            width: cw, height: Self.cardHeight)
             let button: Button
-            var detail = DeskText.t(item.isGame ? "Game" : "App") + " · " + ByteText.string(item.size)
+            let kind = DeskText.t(item.isGame ? "Game" : "App")
+            var detail = kind + " · " + ByteText.string(item.size) + (item.version.isEmpty ? "" : " · " + item.version)
             var warning = false
             if let p = client.progress(item.id) {
-                let text = DeskText.t("store.progress").replacingOccurrences(of: "%a", with: ByteText.string(p.done))
-                    .replacingOccurrences(of: "%b", with: ByteText.string(p.total))
-                button = .progress(Double(p.done) / Double(max(p.total, 1)), text)
+                switch p.phase {
+                case .downloading:
+                    button = .progress(-1, DeskText.t("Downloading…"))
+                case .unpacking:
+                    let text = DeskText.t("store.progress").replacingOccurrences(of: "%a", with: ByteText.string(p.done))
+                        .replacingOccurrences(of: "%b", with: ByteText.string(p.total))
+                    button = .progress(Double(p.done) / Double(max(p.total, 1)), text)
+                }
             } else if client.failed.contains(item.id) {
                 button = .retry
                 detail = DeskText.t("Copy stopped")
                 warning = true
             } else if client.installed(item) {
-                button = client.outdated(item) ? .update : .open
-                detail += " · " + DeskText.t("Installed")
+                let here = client.installedVersion(item) ?? ""
+                if client.outdated(item) {
+                    // The version here, then the Store's, said short: what follows the part they share.
+                    button = .update
+                    detail = Self.change(from: here, to: item.version)
+                } else {
+                    button = .open
+                    detail = DeskText.t("Installed") + (here.isEmpty ? " · " + kind : " · " + here)
+                }
             } else {
                 button = .get
             }
-            if !item.version.isEmpty { detail += " · " + item.version }
             out.append(.card(index: entry.index, name: item.name, detail: detail, warning: warning, icon: client.icons[item.id],
                              button: button, frame: f))
         }
@@ -113,10 +140,22 @@ final class BureauStore {
         return out
     }
 
-    /// A press in the window, from its top left (desk points): a card's button.
+    /// "12.1.7.71423 → 71535": a version, then the next one without the beginning they have in common.
+    static func change(from a: String, to b: String) -> String {
+        let x = a.split(separator: ".", omittingEmptySubsequences: false), y = b.split(separator: ".", omittingEmptySubsequences: false)
+        var same = 0
+        while same < min(x.count, y.count) - 1, x[same] == y[same] { same += 1 }
+        return a + " → " + (same > 0 ? y[same...].joined(separator: ".") : b)
+    }
+
+    /// A press in the window, from its top left (desk points): a card's button, or choosing the folder.
     func mouse(_ type: Int32, at p: CGPoint, size: CGSize) {
         guard type == 1, p.y > Self.toolbarHeight else { return }
         let c = CGPoint(x: p.x, y: p.y + scroll)
+        for case .action(_, _, let f) in items(size: size) where f.insetBy(dx: -6, dy: -6).contains(c) {
+            client.chooseFolder()
+            return
+        }
         for case .card(let index, _, _, _, _, let button, let f) in items(size: size)
             where Self.buttonFrame(in: f).insetBy(dx: -6, dy: -6).contains(c) && index < client.items.count {
             let item = client.items[index]
@@ -233,6 +272,19 @@ final class BureauStoreView: UIView {
             case .note(let text, let f):
                 (text as NSString).draw(with: R(f), options: [.usesLineFragmentOrigin],
                                         attributes: [.font: font(12, .regular), .foregroundColor: grey], context: nil)
+
+            case .action(let title, let pill, let f):
+                let r = R(f)
+                if pill {
+                    Self.blue.setFill()
+                    UIBezierPath(roundedRect: r, cornerRadius: r.height / 2).fill()
+                    let a: [NSAttributedString.Key: Any] = [.font: font(13, .semibold), .foregroundColor: UIColor.white]
+                    let sz = (title as NSString).size(withAttributes: a)
+                    (title as NSString).draw(at: CGPoint(x: r.midX - sz.width / 2, y: r.midY - sz.height / 2), withAttributes: a)
+                } else {
+                    (title as NSString).draw(at: CGPoint(x: r.minX, y: r.midY - 8.5 * k),
+                                             withAttributes: [.font: font(13, .regular), .foregroundColor: Self.blue])
+                }
             }
         }
         ctx?.restoreGState()
@@ -280,8 +332,15 @@ final class BureauStoreView: UIView {
             DeskPalette.chosen.setFill()
             UIBezierPath(roundedRect: track, cornerRadius: track.height / 2).fill()
             Self.blue.setFill()
-            UIBezierPath(roundedRect: CGRect(x: track.minX, y: track.minY, width: track.width * min(max(fraction, 0.02), 1), height: track.height),
-                         cornerRadius: track.height / 2).fill()
+            if fraction < 0 {
+                // No measure yet: a third of the track that goes along it, a step each time the window is drawn again.
+                let step = CGFloat(Int(Date().timeIntervalSinceReferenceDate * 2) % 6) / 6
+                let piece = CGRect(x: track.minX + track.width * step * 0.8, y: track.minY, width: track.width / 3, height: track.height)
+                UIBezierPath(roundedRect: piece.intersection(track), cornerRadius: track.height / 2).fill()
+            } else {
+                UIBezierPath(roundedRect: CGRect(x: track.minX, y: track.minY, width: track.width * min(max(fraction, 0.02), 1), height: track.height),
+                             cornerRadius: track.height / 2).fill()
+            }
         }
     }
 }

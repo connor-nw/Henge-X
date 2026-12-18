@@ -2,7 +2,7 @@
 # Prépare dans le dossier donné (par défaut ~/HengeX-build/wow-seed) ce qu'il faut à World of Warcraft (Retail) pour
 # démarrer dans Zereth : le client Mac (sa partie arm64, telle quelle), .build.info, Data/config et le dossier _retail_
 # (.flavor.info, add-ons, polices, WTF et Config.wtf sans ce qui dépend de l'écran du Mac). Le jeu télécharge le reste
-# de ses données depuis Blizzard en jouant. Utilisé par copier-wow-henge.sh (câble) et par la Boutique (réseau).
+# de ses données depuis Blizzard en jouant. Utilisé par copier-wow-henge.sh (câble) et par la Boutique (iCloud Drive).
 set -euo pipefail
 WOW="/Applications/World of Warcraft"
 S="${1:-$HOME/HengeX-build/wow-seed}"

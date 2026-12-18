@@ -60,17 +60,11 @@
 	<array>
 		<string>_remotepairing-pairable-host._tcp</string>
 		<string>_remotepairing._tcp</string>
-		<string>_zereth-boutique._tcp</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
 	<string>Zereth can use the volume buttons as the trackpad's mouse buttons. Receiving those presses needs the camera active; no video is recorded, saved or shown.</string>
-	<key>NSAppTransportSecurity</key>
-	<dict>
-		<key>NSAllowsLocalNetworking</key>
-		<true/>
-	</dict>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Zereth uses the local network to pair with this iPhone for JIT, without a computer, and to get apps from your Mac in its Store.</string>
+	<string>Zereth uses the local network to pair with this iPhone for JIT, without a computer.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

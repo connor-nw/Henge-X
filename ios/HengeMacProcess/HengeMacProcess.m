@@ -287,7 +287,13 @@ static void run(NSDictionary *info) {
     char err[512] = {0};
     if (henge_tl_app_load(app.fileSystemRepresentation, err, sizeof err)) {
         say(@"could not load %@: %s", app, err);
-        status([NSString stringWithFormat:@"Could not open it: %s", err]);
+        // On the desk, the app's name instead of the loader's whole paths, so the line fits.
+        NSString *why = [NSString stringWithUTF8String:err] ?: @"";
+        NSString *name = app.lastPathComponent.stringByDeletingPathExtension;
+        why = [why stringByReplacingOccurrencesOfString:[app stringByAppendingString:@"/Contents/MacOS/"] withString:@""];
+        why = [why stringByReplacingOccurrencesOfString:[app stringByAppendingString:@"/"] withString:@""];
+        why = [why stringByReplacingOccurrencesOfString:app withString:name];
+        status([NSString stringWithFormat:@"Could not open it: %@", why]);
         read_input();
         return;
     }

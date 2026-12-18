@@ -1285,7 +1285,8 @@ final class BureauHub {
         add(e)
     }
 
-    /// The Store, a window of the desk: what the Mac at home shares, to get or open (StoreClient, BureauStore).
+    /// The Store, a window of the desk: the apps of the user's own Store folder (iCloud Drive), to get or open
+    /// (StoreClient, BureauStore).
     private func showStore() {
         StoreClient.shared.start()
         if let e = entries.first(where: { $0.kind == .store }) {
@@ -3185,6 +3186,8 @@ struct BureauScreen: View {
     @State private var pickingPhoto = false
     @State private var photo: PhotosPickerItem?
     @State private var pickingApp = false
+    /// The Store's folder, in iCloud Drive or another place of the Files app.
+    @State private var pickingStoreFolder = false
     @State private var sharingLog = false
     /// Settings › Apps asked to take World of Warcraft off this iPhone: the iPhone asks first.
     @State private var deletingGame = false
@@ -3196,7 +3199,14 @@ struct BureauScreen: View {
 
     var body: some View {
         ZStack {
+            // Its own view: SwiftUI shows only one of two file importers put on the same view.
             Color.black.ignoresSafeArea()
+                .fileImporter(isPresented: $pickingStoreFolder, allowedContentTypes: [.folder]) { result in
+                    switch result {
+                    case .success(let url): StoreClient.shared.use(folder: url)
+                    case .failure(let error): BureauHub.log("Store: no folder chosen (\(error.localizedDescription))")
+                    }
+                }
             if onPhone { BureauDisplayView(external: false).ignoresSafeArea() }
             if let desk {
                 MacScreenView(screen: desk).ignoresSafeArea()
@@ -3236,6 +3246,7 @@ struct BureauScreen: View {
             switch note.object as? String {
             case "photo": pickingPhoto = true
             case "app": pickingApp = true
+            case "storeFolder": pickingStoreFolder = true
             case "jit": jit.showSetup = true
             case "log": sharingLog = true
             case "deleteGame": deletingGame = true
