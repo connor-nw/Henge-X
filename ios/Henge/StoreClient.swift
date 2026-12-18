@@ -46,12 +46,19 @@ final class StoreClient {
     /// Copies under way: what they are doing, the bytes unpacked so far and the whole.
     private(set) var copying: [String: (phase: Phase, done: Int64, total: Int64)] = [:]
     private(set) var failed: Set<String> = []
+    /// The read of each download under way, to stop it; downloads stopped while they unpack.
+    private var coordinators: [String: NSFileCoordinator] = [:]
+    private var cancelled: Set<String> = []
+    /// Redraws the Store smoothly while a download has no measure (its bar goes along the track).
+    private var ticker: Task<Void, Never>?
     /// Apps whose two versions are in the log already.
     private var told: Set<String> = []
     var onChange: (() -> Void)?
 
     private var folder: URL?
     private var reading = false
+    /// When the catalogue was last read: iCloud can bring a newer one minutes after the Mac published it.
+    private var lastRead = Date.distantPast
 
     private func log(_ message: String) { HengeLog.log("store", message) }
     private func changed() { onChange?() }
@@ -123,11 +130,15 @@ final class StoreClient {
         let name = Self.displayName(folder)
         if case .found = source {} else { source = .reading(folder: name) }
         reading = true
+        lastRead = Date()
         changed()
         let file = folder.appendingPathComponent("catalogue.json")
         try? FileManager.default.startDownloadingUbiquitousItem(at: file)
         Task {
             do {
+                // The folder listed first, under coordination: the Files app's way to have iCloud check it for changes
+                // (a catalogue replaced on the Mac can otherwise wait minutes before the iPhone sees it).
+                _ = try? await Self.coordinated(folder) { try FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil) }
                 let data = try await Self.coordinated(file) { try Data(contentsOf: $0) }
                 guard let c = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw StoreError.catalogue }
                 use(c, folder: name)
@@ -140,6 +151,12 @@ final class StoreClient {
             }
             reading = false
         }
+    }
+
+    /// While the Store is open, the catalogue is read again every 30 seconds (the desk asks each second).
+    func refreshIfStale() {
+        guard folder != nil, copying.isEmpty, Date().timeIntervalSince(lastRead) > 30 else { return }
+        refresh()
     }
 
     private func use(_ c: [String: Any], folder: String) {
@@ -184,9 +201,9 @@ final class StoreClient {
 
     /// Reads a file of the folder under coordination: iOS brings it down first if it is only in the cloud, and nobody
     /// changes it while it is read.
-    nonisolated private static func coordinated<T>(_ url: URL, _ body: @escaping (URL) throws -> T) async throws -> T {
+    nonisolated private static func coordinated<T>(_ url: URL, using coordinator: NSFileCoordinator = NSFileCoordinator(),
+                                                   _ body: @escaping (URL) throws -> T) async throws -> T {
         try await withCheckedThrowingContinuation { continuation in
-            let coordinator = NSFileCoordinator()
             let intent = NSFileAccessIntent.readingIntent(with: url, options: [])
             coordinator.coordinate(with: [intent], queue: OperationQueue()) { error in
                 _ = coordinator
@@ -220,8 +237,9 @@ final class StoreClient {
     func installedVersion(_ item: Item) -> String? {
         guard installed(item) else { return nil }
         if item.isGame {
-            return WoWFiles.homeURL.flatMap { Self.buildVersion($0.appendingPathComponent("Documents/.build.info")) }
-                ?? Self.buildVersion(WoWFiles.seedURL.appendingPathComponent("Documents/.build.info"))
+            // Files waiting in the seed are what the game has from its next start on (it takes them in then).
+            return Self.buildVersion(WoWFiles.seedURL.appendingPathComponent("Documents/.build.info"))
+                ?? WoWFiles.homeURL.flatMap { Self.buildVersion($0.appendingPathComponent("Documents/.build.info")) }
         }
         let plist = MacAppsStore.folder.appendingPathComponent(item.id).appendingPathComponent("Contents/Info.plist")
         return NSDictionary(contentsOf: plist)?["CFBundleShortVersionString"] as? String
@@ -247,7 +265,11 @@ final class StoreClient {
     func get(_ item: Item) {
         guard let folder = resolve(), copying[item.id] == nil else { return }
         failed.remove(item.id)
+        cancelled.remove(item.id)
         copying[item.id] = (.downloading, 0, max(item.size, 1))
+        let coordinator = NSFileCoordinator()
+        coordinators[item.id] = coordinator
+        tick()
         log("\(item.name): download starts (\(ByteText.string(item.archiveSize)), \(ByteText.string(item.size)) once unpacked)")
         changed()
         let archive = folder.appendingPathComponent(item.archive)
@@ -270,22 +292,52 @@ final class StoreClient {
         }
         Task {
             do {
-                try await Self.coordinated(archive) { try Self.unpack($0, to: target) }
+                try await Self.coordinated(archive, using: coordinator) { try Self.unpack($0, to: target) }
                 watcher.cancel()
+                if cancelled.contains(item.id) { throw CocoaError(.userCancelled) }
                 try place(item, from: target)
                 log("\(item.name): installed in \(Int(Date().timeIntervalSince(began))) s")
                 // The archive's copy on the iPhone isn't needed any more: iCloud keeps it.
                 try? FileManager.default.evictUbiquitousItem(at: archive)
             } catch {
                 watcher.cancel()
-                failed.insert(item.id)
                 try? FileManager.default.removeItem(at: target)
-                log("\(item.name): stopped: \(error.localizedDescription)")
+                if cancelled.contains(item.id) {
+                    // Stopped on purpose: iCloud stops bringing the archive down too.
+                    try? FileManager.default.evictUbiquitousItem(at: archive)
+                    log("\(item.name): download stopped by the user")
+                } else {
+                    failed.insert(item.id)
+                    log("\(item.name): stopped: \(error.localizedDescription)")
+                }
             }
+            coordinators[item.id] = nil
+            cancelled.remove(item.id)
             copying[item.id] = nil
             MacAppsStore.shared.reload()
             BureauHub.shared.tick()
             changed()
+        }
+    }
+
+    /// Stops a download: at once while iCloud brings the archive down, after unpacking (a few seconds) otherwise.
+    func cancel(_ item: Item) {
+        guard copying[item.id] != nil else { return }
+        cancelled.insert(item.id)
+        coordinators[item.id]?.cancel()
+        log("\(item.name): stopping the download")
+        changed()
+    }
+
+    /// While a download has no measure, the Store is drawn 30 times a second, so its bar moves smoothly.
+    private func tick() {
+        guard ticker == nil else { return }
+        ticker = Task {
+            while copying.values.contains(where: { $0.phase == .downloading }) {
+                changed()
+                try? await Task.sleep(nanoseconds: 33_000_000)
+            }
+            ticker = nil
         }
     }
 

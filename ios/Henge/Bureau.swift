@@ -2508,7 +2508,10 @@ final class BureauUIView: UIView {
             settingsChanged()
         }
         // The Store's copies under way move on their own.
-        if hub.entries.contains(where: { $0.kind == .store }) { storeChanged() }
+        if hub.entries.contains(where: { $0.kind == .store }) {
+            storeChanged()
+            StoreClient.shared.refreshIfStale()
+        }
         refreshStackIcon()
         appLabel.text = hub.focused?.displayName ?? DeskText.t("Files")
         clockLabel.text = clockText(Date())

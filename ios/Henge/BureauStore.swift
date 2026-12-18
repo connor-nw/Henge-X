@@ -48,6 +48,11 @@ final class BureauStore {
         CGRect(x: card.maxX - 16 - 96, y: card.midY - 14, width: 96, height: 28)
     }
 
+    /// The stop button beside a download's bar.
+    static func stopFrame(beside button: CGRect) -> CGRect {
+        CGRect(x: button.minX - 26, y: button.midY - 9, width: 18, height: 18)
+    }
+
     /// The apps the search keeps, with their place in the catalogue.
     private var shown: [(index: Int, item: StoreClient.Item)] {
         let q = query.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
@@ -157,7 +162,8 @@ final class BureauStore {
             return
         }
         for case .card(let index, _, _, _, _, let button, let f) in items(size: size)
-            where Self.buttonFrame(in: f).insetBy(dx: -6, dy: -6).contains(c) && index < client.items.count {
+            where Self.buttonFrame(in: f).union(Self.stopFrame(beside: Self.buttonFrame(in: f))).insetBy(dx: -6, dy: -6).contains(c)
+                && index < client.items.count {
             let item = client.items[index]
             switch button {
             case .get, .update, .retry:
@@ -167,7 +173,8 @@ final class BureauStore {
                 BureauHub.log("Store: opens \(item.name)")
                 client.open(item)
             case .progress:
-                break
+                BureauHub.log("Store: stops \(item.name)")
+                client.cancel(item)
             }
             onChange?()
             return
@@ -259,7 +266,9 @@ final class BureauStoreView: UIView {
                     UIBezierPath(roundedRect: pic, cornerRadius: 13 * k).fill()
                 }
                 let b = R(BureauStore.buttonFrame(in: f))
-                let textX = pic.maxX + 14 * k, textW = max(b.minX - 10 * k - textX, 40 * k)
+                var stop: CGFloat = 0
+                if case .progress = button { stop = 28 * k }  // room for the stop button
+                let textX = pic.maxX + 14 * k, textW = max(b.minX - 10 * k - stop - textX, 40 * k)
                 let para = NSMutableParagraphStyle()
                 para.lineBreakMode = .byTruncatingTail
                 (name as NSString).draw(in: CGRect(x: textX, y: r.midY - 19 * k, width: textW, height: 20 * k),
@@ -325,6 +334,11 @@ final class BureauStoreView: UIView {
         case .retry: pill(DeskText.t("Try Again"), fill: soft, text: Self.blue)
         case .open: pill(DeskText.t("Open"), fill: DeskPalette.chosen, text: DeskPalette.ink)
         case .progress(let fraction, let text):
+            let s = BureauStore.stopFrame(beside: CGRect(x: b.minX / k, y: b.minY / k, width: b.width / k, height: b.height / k))
+            if let stop = UIImage(systemName: "xmark.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17 * k))?
+                .withTintColor(DeskPalette.grey, renderingMode: .alwaysOriginal) {
+                stop.draw(in: CGRect(x: s.minX * k, y: s.minY * k, width: s.width * k, height: s.height * k))
+            }
             let a: [NSAttributedString.Key: Any] = [.font: font(11, .regular), .foregroundColor: DeskPalette.grey]
             let sz = (text as NSString).size(withAttributes: a)
             (text as NSString).draw(at: CGPoint(x: b.maxX - sz.width, y: b.minY - 2 * k), withAttributes: a)
@@ -333,10 +347,12 @@ final class BureauStoreView: UIView {
             UIBezierPath(roundedRect: track, cornerRadius: track.height / 2).fill()
             Self.blue.setFill()
             if fraction < 0 {
-                // No measure yet: a third of the track that goes along it, a step each time the window is drawn again.
-                let step = CGFloat(Int(Date().timeIntervalSinceReferenceDate * 2) % 6) / 6
-                let piece = CGRect(x: track.minX + track.width * step * 0.8, y: track.minY, width: track.width / 3, height: track.height)
-                UIBezierPath(roundedRect: piece.intersection(track), cornerRadius: track.height / 2).fill()
+                // No measure yet: a third of the track that slides along it and back (the Store is drawn 30 times a
+                // second meanwhile).
+                let t = Date().timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1.6) / 1.6
+                let along = CGFloat(t < 0.5 ? t * 2 : 2 - t * 2)
+                let piece = CGRect(x: track.minX + (track.width * 2 / 3) * along, y: track.minY, width: track.width / 3, height: track.height)
+                UIBezierPath(roundedRect: piece, cornerRadius: track.height / 2).fill()
             } else {
                 UIBezierPath(roundedRect: CGRect(x: track.minX, y: track.minY, width: track.width * min(max(fraction, 0.02), 1), height: track.height),
                              cornerRadius: track.height / 2).fill()
