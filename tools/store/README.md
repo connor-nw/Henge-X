@@ -11,7 +11,9 @@ iPhone gets them wherever it reaches iCloud, with the Mac off; there is no serve
 - `zereth-boutique.applescript` — the « Zereth Boutique » launcher (an applet with no window): a double-click
   publishes, apps dropped on its icon are added and published.
 - `installer-boutique.sh` — run by the build cycle: stops the earlier local-network service if it still runs,
-  remakes the launcher when its source changed, and opens it.
+  remakes the launcher when its source changed, installs a launchd agent that opens it when Battle.net updates World
+  of Warcraft on the Mac (it watches `.build.info` and the game's program; the publisher waits until the update is
+  over), and opens it.
 - `preparer-wow-seed.sh` — the game's first files: the client's arm64 slice, `.build.info`, `Data/config`, and
   `_retail_` with the add-ons, fonts, WTF and a `Config.wtf` without what depends on the Mac's screen.
 

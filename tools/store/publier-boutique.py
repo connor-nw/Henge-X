@@ -9,7 +9,8 @@
 #   publier-boutique.py --add A.app…    ajoute des apps au dossier Boutique (des liens), puis publie
 #   publier-boutique.py --remove A.app  retire une app, puis publie
 # Le dossier publié peut être changé par ZERETH_BOUTIQUE (par exemple un dossier de Google Drive).
-# Lancé par le lanceur « Zereth Boutique » (double-clic, ou apps déposées sur lui). Journal : henge-journaux/boutique.txt
+# Lancé par le lanceur « Zereth Boutique » : double-clic, apps déposées sur lui, chaque compilation, et launchd quand
+# Battle.net met World of Warcraft à jour sur le Mac (installer-boutique.sh). Journal : henge-journaux/boutique.txt
 import datetime, fcntl, hashlib, json, os, plistlib, shutil, subprocess, sys, time
 
 HOME = os.path.expanduser("~")
@@ -83,6 +84,22 @@ def runs_in_zereth(app):
     exe = info(app).get("CFBundleExecutable", "")
     archs = run(["lipo", "-archs", os.path.join(app, "Contents", "MacOS", exe)]).stdout.split() if exe else []
     return "arm64" in archs, " ".join(archs) or "aucun programme"
+
+
+def wow_settled():
+    """Le jeu du Mac publiable : Battle.net a fini (le programme porte le numéro de version de .build.info, quand il en
+    porte un) et plus rien ne bouge depuis une minute. Attend 30 minutes au plus ; renvoie l'empreinte, ou None."""
+    for _ in range(30):
+        build = wow_version().rsplit(".", 1)[-1]
+        i = info(WOW_APP)
+        marks = " ".join(str(i.get(k, "")) for k in ("CFBundleVersion", "CFBundleShortVersionString"))
+        digits = [m for m in marks.replace(",", " ").replace(".", " ").split() if m.isdigit() and len(m) >= 5]
+        stamp = wow_stamp()
+        time.sleep(60)
+        if (not digits or build in digits) and wow_stamp() == stamp:
+            return stamp
+        log(f"World of Warcraft : mise à jour de Battle.net en cours (.build.info {wow_version()}, programme {marks.strip() or '?'}), attente")
+    return None
 
 
 def icon_png(app, out):
@@ -160,6 +177,7 @@ def main():
         old = {}
 
     sources = []  # id, genre, nom, version, dossier à archiver, app de l'icône, empreinte
+    apps = []
     if os.path.isdir(SHELF):
         for name in sorted(os.listdir(SHELF), key=str.lower):
             root = os.path.realpath(os.path.join(SHELF, name))
@@ -174,9 +192,16 @@ def main():
             stamp = hashlib.sha1(f"{root}|{version}|{survey(root)}".encode()).hexdigest()
             sources.append((name, "app", i.get("CFBundleDisplayName") or i.get("CFBundleName") or name[:-4], version, root, root, stamp))
     if os.path.isdir(WOW_APP):
-        sources.append(("wow", "game", "World of Warcraft", wow_version(), SEED, WOW_APP, wow_stamp()))
+        stamp = wow_stamp()
+        before = old.get("wow", {})
+        if before.get("stamp") != stamp:
+            stamp = wow_settled()  # le Mac change : attendre que Battle.net ait fini
+        if stamp:
+            sources.append(("wow", "game", "World of Warcraft", wow_version(), SEED, WOW_APP, stamp))
+        elif before:
+            log("World of Warcraft : toujours en mise à jour sur le Mac, la version publiée avant reste")
+            apps.append(before)
 
-    apps = []
     for app_id, kind, name, version, root, icon_app, stamp in sources:
         rel = f"apps/{app_id}.aar"
         path = os.path.join(DEST, rel)
