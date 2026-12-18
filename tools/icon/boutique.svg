@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<!-- The Store's icon on the desk: Zereth's ivory, a black bag with the lozenge of the Founders' light on it. Drawn as
+     the desk's own icons are (a rounded square a little inside the canvas). -->
+<defs><linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#F6F0E4"/><stop offset="1" stop-color="#DCD2BF"/></linearGradient>
+<radialGradient id="glow" cx="50%" cy="58%" r="55%"><stop offset="0" stop-color="#FFF6DE" stop-opacity=".5"/><stop offset=".4" stop-color="#E9CC86" stop-opacity=".22"/><stop offset="1" stop-color="#E9CC86" stop-opacity="0"/></radialGradient>
+<clipPath id="bag"><path d="M262 372H762L726 846Q724 868 702 868H322Q300 868 298 846Z"/></clipPath>
+<filter id="halo" color-interpolation-filters="sRGB" x="-60%" y="-60%" width="220%" height="220%"><feGaussianBlur stdDeviation="16"/></filter></defs>
+<rect x="10" y="10" width="1004" height="1004" rx="228" fill="url(#bg)"/>
+<rect x="10.5" y="10.5" width="1003" height="1003" rx="227.5" fill="none" stroke="#000" stroke-opacity=".12" stroke-width="3"/>
+<path d="M392 372V322A120 120 0 0 1 632 322V372" fill="none" stroke="#0B0D10" stroke-width="46" stroke-linecap="round"/>
+<path d="M262 372H762L726 846Q724 868 702 868H322Q300 868 298 846Z" fill="#0B0D10"/>
+<g clip-path="url(#bag)"><rect x="262" y="372" width="500" height="496" fill="url(#glow)"/>
+<path d="M512 478L586 600L512 722L438 600Z" fill="none" stroke="#E9CC86" stroke-width="36" stroke-linejoin="round" opacity=".75" filter="url(#halo)"/></g>
+<path d="M512 478L586 600L512 722L438 600Z" fill="none" stroke="#F7EBCB" stroke-width="18" stroke-linejoin="round"/>
+<circle cx="512" cy="600" r="27" fill="#FFFFFF"/>
+</svg>

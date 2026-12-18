@@ -34,6 +34,11 @@ enum DeskText {
         return i < line.count ? line[i] : line[0]
     }
 
+    /// "3 apps", "1 app"…
+    static func apps(_ n: Int) -> String {
+        n == 1 ? t("1 app") : t("%d apps").replacingOccurrences(of: "%d", with: "\(n)")
+    }
+
     /// "3 items", "1 élément"…
     static func items(_ n: Int) -> String {
         n == 1 ? t("1 item") : t("%d items").replacingOccurrences(of: "%d", with: "\(n)")
@@ -95,6 +100,43 @@ enum DeskText {
                       "壁紙"],
         "Mac Apps": ["Mac Apps", "Apps Mac", "Mac-Apps", "Apps de Mac", "App Mac", "Apps do Mac", "Macアプリ"],
         "Apps": ["Apps", "Apps", "Apps", "Apps", "App", "Apps", "アプリ"],
+        "Store": ["Store", "Boutique", "Store", "Tienda", "Store", "Loja", "ストア"],
+        "Get": ["Get", "Obtenir", "Laden", "Obtener", "Ottieni", "Obter", "入手"],
+        "Open": ["Open", "Ouvrir", "Öffnen", "Abrir", "Apri", "Abrir", "開く"],
+        "Update": ["Update", "Mettre à jour", "Aktualisieren", "Actualizar", "Aggiorna", "Atualizar", "アップデート"],
+        "Try Again": ["Try Again", "Réessayer", "Erneut versuchen", "Reintentar", "Riprova", "Tentar de novo", "再試行"],
+        "Game": ["Game", "Jeu", "Spiel", "Juego", "Gioco", "Jogo", "ゲーム"],
+        "App": ["App", "App", "App", "App", "App", "App", "アプリ"],
+        "Installed": ["Installed", "Installé", "Installiert", "Instalado", "Installato", "Instalado", "インストール済み"],
+        "Copy stopped": ["Copy stopped: try again to resume", "Copie interrompue : réessayez pour reprendre",
+                         "Kopie unterbrochen: erneut versuchen, um fortzusetzen", "Copia interrumpida: reintenta para continuar",
+                         "Copia interrotta: riprova per riprendere", "Cópia interrompida: tente de novo para continuar",
+                         "コピーが中断されました：再試行すると続きから再開します"],
+        "1 app": ["1 app", "1 app", "1 App", "1 app", "1 app", "1 app", "1個のアプリ"],
+        "%d apps": ["%d apps", "%d apps", "%d Apps", "%d apps", "%d app", "%d apps", "%d個のアプリ"],
+        "store.searching": ["Looking for your Mac on the local network…", "Recherche du Mac sur le réseau local…",
+                            "Mac im lokalen Netzwerk wird gesucht …", "Buscando el Mac en la red local…",
+                            "Ricerca del Mac sulla rete locale…", "Procurando o Mac na rede local…", "ローカルネットワークでMacを探しています…"],
+        "store.none": ["No Mac shares apps on this network: the Mac must be on and on the same Wi-Fi.",
+                       "Aucun Mac ne partage d’apps sur ce réseau : le Mac doit être allumé et sur le même Wi-Fi.",
+                       "Kein Mac teilt Apps in diesem Netzwerk: Der Mac muss eingeschaltet und im selben WLAN sein.",
+                       "Ningún Mac comparte apps en esta red: el Mac debe estar encendido y en la misma Wi-Fi.",
+                       "Nessun Mac condivide app su questa rete: il Mac deve essere acceso e sulla stessa Wi-Fi.",
+                       "Nenhum Mac compartilha apps nesta rede: o Mac precisa estar ligado e no mesmo Wi-Fi.",
+                       "このネットワークでアプリを共有しているMacはありません。Macの電源を入れ、同じWi-Fiに接続してください。"],
+        "store.source": ["On %@ · local network", "Sur %@ · réseau local", "Auf %@ · lokales Netzwerk", "En %@ · red local",
+                         "Su %@ · rete locale", "Em %@ · rede local", "%@ · ローカルネットワーク"],
+        "store.empty": ["The Mac shares no apps yet.", "Le Mac ne partage encore aucune app.", "Der Mac teilt noch keine Apps.",
+                        "El Mac aún no comparte ninguna app.", "Il Mac non condivide ancora app.", "O Mac ainda não compartilha apps.",
+                        "Macはまだアプリを共有していません。"],
+        "store.progress": ["%a of %b", "%a sur %b", "%a von %b", "%a de %b", "%a di %b", "%a de %b", "%a / %b"],
+        "store.footnote": ["The list comes from the Mac: it shares World of Warcraft and the apps in its Boutique folder. Nothing leaves your home. To remove an app: Settings › Apps.",
+                           "La liste vient du Mac : il partage World of Warcraft et les apps de son dossier Boutique. Rien ne sort de chez vous. Pour supprimer une app : Réglages › Apps.",
+                           "Die Liste kommt vom Mac: Er teilt World of Warcraft und die Apps in seinem Ordner „Boutique“. Nichts verlässt Ihr Zuhause. Eine App entfernen: Einstellungen › Apps.",
+                           "La lista viene del Mac: comparte World of Warcraft y las apps de su carpeta Boutique. Nada sale de tu casa. Para eliminar una app: Ajustes › Apps.",
+                           "L’elenco arriva dal Mac: condivide World of Warcraft e le app della sua cartella Boutique. Nulla esce da casa tua. Per rimuovere un’app: Impostazioni › App.",
+                           "A lista vem do Mac: ele compartilha o World of Warcraft e os apps da pasta Boutique. Nada sai da sua casa. Para apagar um app: Ajustes › Apps.",
+                           "リストはMacから届きます。World of WarcraftとBoutiqueフォルダのアプリを共有しています。データは家の外に出ません。アプリを削除するには：設定 › アプリ。"],
         "Delete": ["Delete", "Supprimer", "Löschen", "Eliminar", "Elimina", "Apagar", "削除"],
         "game.delete.title": ["Delete World of Warcraft?", "Supprimer World of Warcraft ?", "World of Warcraft löschen?",
                               "¿Eliminar World of Warcraft?", "Eliminare World of Warcraft?", "Apagar o World of Warcraft?",

@@ -24,7 +24,7 @@ import UniformTypeIdentifiers
 /// over the desk, clear, at the same place, so a finger in touch mode lands where it points.
 @MainActor
 final class BureauEntry {
-    enum Kind { case mac, wow, files, settings, browser }
+    enum Kind { case mac, wow, files, settings, browser, store }
     let kind: Kind
     /// What the Dock knows it by: an app's path, "wow" or "files".
     let key: String
@@ -61,12 +61,13 @@ final class BureauEntry {
         case .files: return BureauFiles.toolbarHeight
         case .settings: return BureauSettings.toolbarHeight
         case .browser: return BureauBrowser.toolbarHeight
+        case .store: return BureauStore.toolbarHeight
         default: return BureauHub.titleHeight
         }
     }
 
     /// Files and Settings draw their toolbars themselves (a Mac's unified toolbar): their content is the whole window.
-    var unified: Bool { kind == .files || kind == .settings || kind == .browser }
+    var unified: Bool { kind == .files || kind == .settings || kind == .browser || kind == .store }
 
     /// The name shown (the menu bar, the window list), in the desk's language.
     var displayName: String {
@@ -74,6 +75,7 @@ final class BureauEntry {
         case .files: return DeskText.t("Files")
         case .settings: return DeskText.t("Settings")
         case .browser: return BureauBrowser.appName
+        case .store: return DeskText.t("Store")
         default: return name
         }
     }
@@ -138,6 +140,7 @@ final class BureauHub {
     private(set) var dock: [BureauDockItem] = []
     let files = BureauFiles()
     let settings = BureauSettings()
+    let store = BureauStore()
     private(set) var running = false
     /// A press's app, which gets the drag and the release wherever the pointer goes.
     private var captured: BureauEntry?
@@ -445,6 +448,7 @@ final class BureauHub {
         files.setUp()
         files.onChange = { [weak self] in self?.view?.filesChanged() }
         settings.onChange = { [weak self] in self?.view?.settingsChanged() }
+        store.onChange = { [weak self] in self?.view?.storeChanged() }
         Self.log("desktop up: \(dock.count) items in the Dock (\(dock.map(\.name).joined(separator: ", ")))")
         view?.rebuild()
         BureauRemote.shared.start()
@@ -483,6 +487,7 @@ final class BureauHub {
             items.append(BureauDockItem(key: app.url.path, name: app.name, app: app))
         }
         if WoWFiles.installed { items.append(BureauDockItem(key: "wow", name: "World of Warcraft", app: nil)) }
+        items.append(BureauDockItem(key: "store", name: "Store", app: nil))
         items.append(BureauDockItem(key: "settings", name: "Settings", app: nil))
         items.append(BureauDockItem(key: "downloads", name: "Downloads", app: nil))
         return items
@@ -880,6 +885,8 @@ final class BureauHub {
             e.process?.send("scroll \(l.x) \(l.y) \(dx) \(dy) \(phase)")
         case .settings:
             settings.scroll(by: -CGFloat(dy), visible: e.content.height - BureauSettings.toolbarHeight)
+        case .store:
+            store.scroll(by: -CGFloat(dy), visible: e.content.height - BureauStore.toolbarHeight)
         case .files:
             // The content follows the fingers: moving it down shows the rows above.
             wheel += CGFloat(dy)
@@ -897,6 +904,10 @@ final class BureauHub {
         }
         if let e = focused, e.kind == .settings, !e.minimized {
             settings.key(down, code: code, chars: chars)
+            return
+        }
+        if let e = focused, e.kind == .store, !e.minimized {
+            store.key(down, code: code, chars: chars)
             return
         }
         if let e = focused, e.kind == .browser, !e.minimized {
@@ -928,6 +939,9 @@ final class BureauHub {
         case .settings:
             let c = e.content
             settings.mouse(type, at: CGPoint(x: p.x - c.minX, y: c.maxY - p.y), size: c.size)
+        case .store:
+            let c = e.content
+            store.mouse(type, at: CGPoint(x: p.x - c.minX, y: c.maxY - p.y), size: c.size)
         case .browser:
             e.browser?.mouse(type, at: CGPoint(x: p.x - e.frame.minX, y: e.frame.maxY - p.y))
         }
@@ -971,7 +985,7 @@ final class BureauHub {
     func hit(at p: CGPoint) -> Hit? {
         for e in entries.reversed() where !e.minimized {
             switch e.kind {
-            case .wow, .files, .settings, .browser:
+            case .wow, .files, .settings, .browser, .store:
                 let back = e.kind == .files ? e.backButton : nil
                 if e.isFull {
                     if revealed === e, e.titleBar.contains(p) {
@@ -1057,7 +1071,7 @@ final class BureauHub {
             abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 3 && abs(a.width - b.width) < 3 && abs(a.height - b.height) < 3
         }
         switch e.kind {
-        case .wow, .files, .settings, .browser:
+        case .wow, .files, .settings, .browser, .store:
             let zoomed = CGRect(x: 0, y: Self.dockReserve, width: size.width, height: size.height - Self.menuHeight - Self.dockReserve)
             if let saved = e.zoomSaved, near(e.frame, zoomed) {
                 e.frame = saved
@@ -1106,7 +1120,7 @@ final class BureauHub {
 
     func toggleFullScreen(_ e: BureauEntry, index: Int?) {
         switch e.kind {
-        case .wow, .files, .settings, .browser:
+        case .wow, .files, .settings, .browser, .store:
             if let saved = e.savedFrame {
                 e.frame = saved
                 e.savedFrame = nil
@@ -1232,6 +1246,10 @@ final class BureauHub {
             showSettings()
             return
         }
+        if item.key == "store" {
+            showStore()
+            return
+        }
         if let e = entries.first(where: { $0.key == item.key }) {
             focus(e)
             return
@@ -1265,6 +1283,25 @@ final class BureauHub {
         let w: CGFloat = min(860, size.width - 40), h: CGFloat = min(580, size.height - Self.menuHeight - Self.dockReserve - 16)
         e.frame = CGRect(x: ((size.width - w) / 2).rounded(), y: (size.height - Self.menuHeight - 8 - h).rounded(), width: w, height: h)
         add(e)
+    }
+
+    /// The Store, a window of the desk: what the Mac at home shares, to get or open (StoreClient, BureauStore).
+    private func showStore() {
+        StoreClient.shared.start()
+        if let e = entries.first(where: { $0.kind == .store }) {
+            focus(e)
+            return
+        }
+        view?.bounceOnce("store")
+        let e = BureauEntry(.store, key: "store", name: "Store")
+        let w: CGFloat = min(820, size.width - 40), h: CGFloat = min(540, size.height - Self.menuHeight - Self.dockReserve - 16)
+        e.frame = CGRect(x: ((size.width - w) / 2).rounded(), y: (size.height - Self.menuHeight - 8 - h).rounded(), width: w, height: h)
+        add(e)
+    }
+
+    /// The Dock's icon that `match` picks, opened as a click on it would (the Store's Open button).
+    func openDock(where match: (BureauDockItem) -> Bool) {
+        if let i = dock.firstIndex(where: match) { open(dockItem: i) }
     }
 
     /// The browser, Safari's window: large, under the menu bar.
@@ -1909,6 +1946,7 @@ final class BureauUIView: UIView {
         case .wow: v = BureauWindowView(title: e.name, content: UIView(), back: false)
         case .files: v = BureauWindowView(title: hub.files.title, content: BureauFilesView(), back: true, unified: true)
         case .settings: v = BureauWindowView(title: "", content: BureauSettingsView(), back: false, unified: true)
+        case .store: v = BureauWindowView(title: "", content: BureauStoreView(), back: false, unified: true)
         case .browser:
             let w = BureauWindowView(title: "", content: BureauBrowserView(browser: e.browser ?? BureauBrowser()), back: false, unified: true)
             w.isUserInteractionEnabled = true // its pages take fingers (touchTarget)
@@ -2033,10 +2071,17 @@ final class BureauUIView: UIView {
             filesChanged()
         case .settings:
             settingsChanged()
+        case .store:
+            storeChanged()
         case .browser:
             browserChanged(e)
         }
         refreshBars()
+    }
+
+    func storeChanged() {
+        guard let e = hub.entries.first(where: { $0.kind == .store }), let w = e.view as? BureauWindowView else { return }
+        (w.content as? BureauStoreView)?.refresh()
     }
 
     func settingsChanged() {
@@ -2153,7 +2198,7 @@ final class BureauUIView: UIView {
             put(canvas.bounds)
             (v as? BureauHostView)?.place(desk: hub.size, k: k)
             updateTitleBars(e)
-        case .wow, .files, .settings, .browser:
+        case .wow, .files, .settings, .browser, .store:
             if let bv = (v as? BureauWindowView)?.content as? BureauBrowserView { bv.k = k }
             put(rect(e.frame))
             (v as? BureauWindowView)?.place(k: k, full: e.isFull, showBar: hub.revealed === e)
@@ -2461,6 +2506,8 @@ final class BureauUIView: UIView {
         if [.apps, .jit, .log].contains(hub.settings.page), hub.entries.contains(where: { $0.kind == .settings }) {
             settingsChanged()
         }
+        // The Store's copies under way move on their own.
+        if hub.entries.contains(where: { $0.kind == .store }) { storeChanged() }
         refreshStackIcon()
         appLabel.text = hub.focused?.displayName ?? DeskText.t("Files")
         clockLabel.text = clockText(Date())
@@ -2495,6 +2542,7 @@ final class BureauUIView: UIView {
         case "files": image = DeskIcons.own("finder") ?? DeskIcons.files
         case "browser": image = DeskIcons.own("safari") ?? DeskIcons.browser
         case "settings": image = DeskIcons.own("settings") ?? DeskIcons.settings
+        case "store": image = DeskIcons.store
         case "wow": image = Self.gameIcon()
         default:
             image = item.app.flatMap { Self.appIcon($0.url) } ?? Self.symbolIcon("app.fill", background: UIColor(white: 0.35, alpha: 1))
