@@ -7,7 +7,7 @@ import WebKit
 /// with no address field, its notifications the iPhone's. Claude's and Discord's Mac apps are their sites in a copy of
 /// Chromium each (Electron); here they are drawn by WebKit, iOS's own engine, with its compiler.
 struct BureauWebApp: Codable, Equatable {
-    /// The site's host, without its www.
+    /// The site's host, without its www; with the start of its path for one of several apps of a site (icloud.com/mail).
     let id: String
     let name: String
     let url: URL
@@ -17,7 +17,7 @@ struct BureauWebApp: Codable, Equatable {
     /// The site's own pages: its domain and what is under it (not a link to somewhere else).
     func owns(_ url: URL?) -> Bool {
         guard let host = url?.host?.lowercased() else { return true } // about:blank and the like
-        return Self.domain(host) == Self.domain(id)
+        return Self.domain(host) == Self.domain(id.split(separator: "/").first.map(String.init) ?? id)
     }
 
     private static func domain(_ host: String) -> String { host.split(separator: ".").suffix(2).joined(separator: ".") }
@@ -42,9 +42,28 @@ final class BureauWebApps: NSObject, UNUserNotificationCenterDelegate {
 
     private override init() {
         super.init()
-        apps = (try? JSONDecoder().decode([BureauWebApp].self, from: Data(contentsOf: file))) ?? [
-            ("claude.ai", "Claude", "https://claude.ai/new"), ("discord.com", "Discord", "https://discord.com/app"),
-        ].compactMap { id, name, u in URL(string: u).map { BureauWebApp(id: id, name: name, url: $0) } }
+        apps = (try? JSONDecoder().decode([BureauWebApp].self, from: Data(contentsOf: file))) ?? Self.known(0)
+        // The apps a version of Zereth brings come once: taken off the Dock, they stay off.
+        let had = UserDefaults.standard.integer(forKey: Self.broughtKey)
+        if had < Self.brought.count - 1 {
+            for n in max(had, 0)..<(Self.brought.count - 1) {
+                apps += Self.known(n + 1).filter { new in !apps.contains { $0.id == new.id } }
+            }
+            UserDefaults.standard.set(Self.brought.count - 1, forKey: Self.broughtKey)
+            save()
+        }
+    }
+
+    private static let broughtKey = "henge.webapps.brought"
+    private static let brought: [[(String, String, String)]] = [
+        [("claude.ai", "Claude", "https://claude.ai/new"), ("discord.com", "Discord", "https://discord.com/app")],
+        // Apple's own apps have no part iOS gives another app, but their sites.
+        [("icloud.com/mail", "Mail", "https://www.icloud.com/mail/"), ("mail.google.com", "Gmail", "https://mail.google.com/mail/"),
+         ("icloud.com/calendar", "Calendar", "https://www.icloud.com/calendar/"), ("icloud.com/notes", "Notes", "https://www.icloud.com/notes/"),
+         ("tv.apple.com", "Apple TV", "https://tv.apple.com/")],
+    ]
+    private static func known(_ n: Int) -> [BureauWebApp] {
+        brought[n].compactMap { id, name, u in URL(string: u).map { BureauWebApp(id: id, name: name, url: $0) } }
     }
 
     private func save() {
@@ -53,7 +72,7 @@ final class BureauWebApps: NSObject, UNUserNotificationCenterDelegate {
 
     func app(for url: URL?) -> BureauWebApp? {
         guard let url, let id = BureauWebApp.id(for: url) else { return nil }
-        return apps.first { $0.id == id }
+        return apps.first { $0.id == id } ?? apps.first { $0.id.contains("/") && (id + url.path + "/").hasPrefix($0.id + "/") }
     }
 
     func add(_ url: URL, name: String) {
@@ -74,7 +93,7 @@ final class BureauWebApps: NSObject, UNUserNotificationCenterDelegate {
     /// Its Dock icon: the Mac app's when the Mac copied it in (icones-mac.sh, as Safari's), else the site's own on a
     /// tile with a Mac icon's margin and corners. Nil until the site's has come.
     func icon(_ app: BureauWebApp) -> UIImage? {
-        if let own = DeskIcons.own("web-\(app.id)") { return own }
+        if let own = DeskIcons.own("web-\(app.id.replacingOccurrences(of: "/", with: "-"))") { return own }
         guard let site = BureauBrowserStore.shared.icon(for: app.url) else { return nil }
         let side: CGFloat = 256, tile = CGRect(x: 25, y: 25, width: 206, height: 206)
         return UIGraphicsImageRenderer(size: CGSize(width: side, height: side)).image { _ in

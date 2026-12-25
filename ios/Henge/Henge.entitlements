@@ -17,5 +17,8 @@
 	<!-- Guest RAM plus the JIT region's two mappings sit past the default address-space cap. -->
 	<key>com.apple.developer.kernel.extended-virtual-addressing</key>
 	<true/>
+	<!-- The passwords export of Apple's Passwords app, received by Zereth (HengePasswords, BureauPasswords.swift). -->
+	<key>com.apple.developer.authentication-services.autofill-credential-provider</key>
+	<true/>
 </dict>
 </plist>

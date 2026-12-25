@@ -10,11 +10,11 @@ import UIKit
 @MainActor
 final class BureauSettings {
     enum Page: Int, CaseIterable {
-        case general, appearance, wallpaper, apps, jit, memory, log
+        case general, appearance, wallpaper, apps, passwords, jit, memory, log
         /// General's sub-panes.
         case about, language
 
-        static let sidebar: [[Page]] = [[.general, .appearance, .wallpaper], [.apps, .jit], [.memory, .log]]
+        static let sidebar: [[Page]] = [[.general, .appearance, .wallpaper], [.apps, .passwords, .jit], [.memory, .log]]
 
         var title: String {
             switch self {
@@ -22,6 +22,7 @@ final class BureauSettings {
             case .appearance: return DeskText.t("Appearance")
             case .wallpaper: return DeskText.t("Wallpaper")
             case .apps: return DeskText.t("Apps")
+            case .passwords: return DeskText.t("Passwords")
             case .jit: return DeskText.t("JIT")
             case .memory: return DeskText.t("Memory")
             case .log: return DeskText.t("Log")
@@ -40,6 +41,7 @@ final class BureauSettings {
             case .appearance: return "pane-appearance"
             case .wallpaper: return "pane-wallpaper"
             case .apps: return "pane-desktop"
+            case .passwords: return "pane-passwords"
             case .jit: return "pane-vpn"
             case .memory: return "pane-storage"
             case .log: return "pane-list"
@@ -54,6 +56,7 @@ final class BureauSettings {
             case .appearance: return ("circle.lefthalf.filled", UIColor(white: 0.12, alpha: 1))
             case .wallpaper: return ("photo.fill", UIColor(red: 0.20, green: 0.62, blue: 0.96, alpha: 1))
             case .apps: return ("dock.rectangle", UIColor(white: 0.12, alpha: 1))
+            case .passwords: return ("key.fill", UIColor(red: 0.55, green: 0.56, blue: 0.60, alpha: 1))
             case .jit: return ("network", UIColor(red: 0.20, green: 0.48, blue: 0.96, alpha: 1))
             case .memory: return ("internaldrive.fill", UIColor(red: 0.55, green: 0.56, blue: 0.60, alpha: 1))
             case .log: return ("list.bullet", UIColor(red: 0.55, green: 0.56, blue: 0.60, alpha: 1))
@@ -68,7 +71,7 @@ final class BureauSettings {
         case language(String), appearance(DeskTheme.Appearance), glass
         case wallpaper(String), addPhoto
         case selectApp(Int), addApp, removeApp
-        case setUpJIT, shareLog
+        case setUpJIT, shareLog, deletePasswords
     }
 
     /// What the pane shows, in the window's points from its top left before scrolling.
@@ -105,6 +108,8 @@ final class BureauSettings {
     private var contentHeight: CGFloat = 0
     private(set) var selectedApp: Int?
     private var sliding: CGRect?
+    /// The button that deletes the passwords' copy was pressed once: it says so, and the next press does it.
+    private var deletingPasswords = false
     private var appIcons: [URL: UIImage] = [:]
     /// What is typed in the search field: the sidebar keeps the panes whose names have it.
     private(set) var query = ""
@@ -195,7 +200,7 @@ final class BureauSettings {
         switch page {
         case .general:
             let text = DeskText.t("general.description")
-            let th = Self.textHeight(text, size: 12.5, width: w - 60)
+            let th = Self.textHeight(text, size: 12.5, width: w - 74)
             let box = CGRect(x: x, y: y, width: w, height: 122 + th)
             out.append(.group(box))
             out.append(.header(page: .general, title: DeskText.t("General"), text: text, frame: box))
@@ -313,6 +318,22 @@ final class BureauSettings {
             if let problem = MacAppsStore.shared.problem { note += "\n" + problem }
             footnote(note)
 
+        case .passwords:
+            let store = BureauPasswords.shared, all = store.entries
+            if let date = store.date, !all.isEmpty {
+                rows([(label: DeskText.t("Logins"), value: "\(all.filter(\.hasPassword).count)", pane: nil, checked: false, chevron: false),
+                      (label: DeskText.t("With a verification code"), value: "\(all.filter(\.hasCode).count)", pane: nil, checked: false, chevron: false),
+                      (label: DeskText.t("Copied on"), value: date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: DeskText.locale)),
+                       pane: nil, checked: false, chevron: false)])
+                out.append(.button(DeskText.t(deletingPasswords ? "Click again to delete" : "Delete This Copy"),
+                                   CGRect(x: x + w - 240, y: y, width: 240, height: 28)))
+                y += 40
+            } else {
+                rows([(label: DeskText.t("No passwords"), value: nil, pane: nil, checked: false, chevron: false)])
+            }
+            footnote(DeskText.t("passwords.howto"))
+            footnote(DeskText.t("passwords.footnote"))
+
         case .jit:
             let source: String
             if !JITPairingFileStore.exists {
@@ -373,7 +394,7 @@ final class BureauSettings {
             case .plusMinus(let plus, let minus, _):
                 if plus.contains(c) { return (Action.addApp, plus) }
                 if minus.contains(c) { return (Action.removeApp, minus) }
-            case .button(_, let f) where f.contains(c): return (page == .jit ? Action.setUpJIT : Action.shareLog, f)
+            case .button(_, let f) where f.contains(c): return (page == .jit ? Action.setUpJIT : page == .passwords ? Action.deletePasswords : Action.shareLog, f)
             default: break
             }
         }
@@ -423,6 +444,9 @@ final class BureauSettings {
                 NotificationCenter.default.post(name: BureauHub.phoneAction, object: "deleteGame")
             }
         case .setUpJIT: NotificationCenter.default.post(name: BureauHub.phoneAction, object: "jit")
+        case .deletePasswords:
+            if deletingPasswords { BureauPasswords.shared.delete() }
+            deletingPasswords.toggle()
         case .shareLog: NotificationCenter.default.post(name: BureauHub.phoneAction, object: "log")
         }
         onChange?()
@@ -468,6 +492,7 @@ final class BureauSettings {
         page = p
         scroll = 0
         selectedApp = nil
+        deletingPasswords = false
         if p == .apps { MacAppsStore.shared.reload(measuring: true) }
         onChange?()
     }

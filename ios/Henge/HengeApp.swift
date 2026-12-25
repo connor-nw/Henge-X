@@ -30,6 +30,7 @@ struct HengeApp: App {
     var body: some Scene {
         WindowGroup {
             RootView()
+                .onContinueUserActivity(BureauPasswords.activity) { BureauPasswords.shared.receive($0) }
                 .onOpenURL { url in HengeLog.log("app", "opened with \(url.absoluteString)") } // henge:// back from LocalDevVPN
         }
     }

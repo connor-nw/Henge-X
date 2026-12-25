@@ -24,7 +24,7 @@ import UniformTypeIdentifiers
 /// over the desk, clear, at the same place, so a finger in touch mode lands where it points.
 @MainActor
 final class BureauEntry {
-    enum Kind { case mac, wow, files, settings, browser, store }
+    enum Kind { case mac, wow, files, settings, browser, store, photos }
     let kind: Kind
     /// What the Dock knows it by: an app's path, "wow" or "files".
     let key: String
@@ -62,20 +62,22 @@ final class BureauEntry {
         case .settings: return BureauSettings.toolbarHeight
         case .browser: return browser?.barHeight ?? BureauBrowser.toolbarHeight
         case .store: return BureauStore.toolbarHeight
+        case .photos: return BureauPhotos.toolbarHeight
         default: return BureauHub.titleHeight
         }
     }
 
     /// Files and Settings draw their toolbars themselves (a Mac's unified toolbar): their content is the whole window.
-    var unified: Bool { kind == .files || kind == .settings || kind == .browser || kind == .store }
+    var unified: Bool { kind == .files || kind == .settings || kind == .browser || kind == .store || kind == .photos }
 
     /// The name shown (the menu bar, the window list), in the desk's language.
     var displayName: String {
         switch kind {
         case .files: return DeskText.t("Files")
         case .settings: return DeskText.t("Settings")
-        case .browser: return browser?.app?.name ?? BureauBrowser.appName
+        case .browser: return browser?.app.map { DeskText.t($0.name) } ?? BureauBrowser.appName
         case .store: return DeskText.t("Store")
+        case .photos: return DeskText.t("Photos")
         default: return name
         }
     }
@@ -141,6 +143,7 @@ final class BureauHub {
     let files = BureauFiles()
     let settings = BureauSettings()
     let store = BureauStore()
+    let photos = BureauPhotos()
     private(set) var running = false
     /// A press's app, which gets the drag and the release wherever the pointer goes.
     private var captured: BureauEntry?
@@ -449,6 +452,7 @@ final class BureauHub {
         files.onChange = { [weak self] in self?.view?.filesChanged() }
         settings.onChange = { [weak self] in self?.view?.settingsChanged() }
         store.onChange = { [weak self] in self?.view?.storeChanged() }
+        photos.onChange = { [weak self] in self?.view?.photosChanged() }
         Self.log("desktop up: \(dock.count) items in the Dock (\(dock.map(\.name).joined(separator: ", ")))")
         view?.rebuild()
         BureauRemote.shared.start()
@@ -483,6 +487,7 @@ final class BureauHub {
     private func makeDock() -> [BureauDockItem] {
         var items = [BureauDockItem(key: "files", name: "Files", app: nil),
                      BureauDockItem(key: "browser", name: BureauBrowser.appName, app: nil)]
+        items.append(BureauDockItem(key: "photos", name: "Photos", app: nil))
         for app in BureauWebApps.shared.apps { items.append(BureauDockItem(key: app.key, name: app.name, app: nil)) }
         for app in MacAppsStore.shared.apps where app.url.pathExtension.lowercased() == "app" {
             items.append(BureauDockItem(key: app.url.path, name: app.name, app: app))
@@ -509,8 +514,11 @@ final class BureauHub {
 
     /// The Dock and its items, on the desk.
     func dockLayout() -> (frame: CGRect, items: [CGRect], separator: CGFloat?) {
-        let n = dock.count, icon = Self.dockIcon, gap = Self.dockGap, pad = Self.dockPad, sepGap: CGFloat = 14
+        let n = dock.count, gap = Self.dockGap, pad = Self.dockPad, sepGap: CGFloat = 14
         let hasSeparator = n > 1 && dock.last?.key == "downloads"
+        // More icons than fit: they get smaller, as on a Mac.
+        let room = size.width - 24 - 2 * pad - CGFloat(max(n - 1, 0)) * gap - (hasSeparator ? sepGap : 0)
+        let icon = min(Self.dockIcon, floor(room / CGFloat(max(n, 1))))
         let width = CGFloat(n) * icon + CGFloat(max(n - 1, 0)) * gap + 2 * pad + (hasSeparator ? sepGap : 0)
         let frame = CGRect(x: ((size.width - width) / 2).rounded(), y: Self.dockBottom, width: width, height: icon + 2 * pad)
         var x = frame.minX + pad
@@ -888,6 +896,8 @@ final class BureauHub {
             settings.scroll(by: -CGFloat(dy), visible: e.content.height - BureauSettings.toolbarHeight)
         case .store:
             store.scroll(by: -CGFloat(dy), visible: e.content.height - BureauStore.toolbarHeight)
+        case .photos:
+            photos.scroll(by: -CGFloat(dy))
         case .files:
             // The content follows the fingers: moving it down shows the rows above.
             wheel += CGFloat(dy)
@@ -909,6 +919,10 @@ final class BureauHub {
         }
         if let e = focused, e.kind == .store, !e.minimized {
             store.key(down, code: code, chars: chars)
+            return
+        }
+        if let e = focused, e.kind == .photos, !e.minimized {
+            photos.key(down, code: code)
             return
         }
         if let e = focused, e.kind == .browser, !e.minimized {
@@ -943,6 +957,9 @@ final class BureauHub {
         case .store:
             let c = e.content
             store.mouse(type, at: CGPoint(x: p.x - c.minX, y: c.maxY - p.y), size: c.size)
+        case .photos:
+            let c = e.content
+            photos.mouse(type, at: CGPoint(x: p.x - c.minX, y: c.maxY - p.y), double: clicks >= 2)
         case .browser:
             e.browser?.mouse(type, at: CGPoint(x: p.x - e.frame.minX, y: e.frame.maxY - p.y))
         }
@@ -986,7 +1003,7 @@ final class BureauHub {
     func hit(at p: CGPoint) -> Hit? {
         for e in entries.reversed() where !e.minimized {
             switch e.kind {
-            case .wow, .files, .settings, .browser, .store:
+            case .wow, .files, .settings, .browser, .store, .photos:
                 let back = e.kind == .files ? e.backButton : nil
                 if e.isFull {
                     if revealed === e, e.titleBar.contains(p) {
@@ -1006,6 +1023,10 @@ final class BureauHub {
                 if e.kind == .settings, !e.isFull,
                    BureauSettings.backButton().union(BureauSettings.forwardButton())
                        .contains(CGPoint(x: p.x - e.frame.minX, y: e.frame.maxY - p.y)) {
+                    return Hit(entry: e, index: nil, part: .content)
+                }
+                // Photos' buttons in its toolbar too.
+                if e.kind == .photos, e.titleBar.contains(p), photos.isControl(at: CGPoint(x: p.x - e.frame.minX, y: e.frame.maxY - p.y)) {
                     return Hit(entry: e, index: nil, part: .content)
                 }
                 if e.titleBar.contains(p) { return Hit(entry: e, index: nil, part: barPart(e.titleBar, p, spacing: 20, back: back)) }
@@ -1072,7 +1093,7 @@ final class BureauHub {
             abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 3 && abs(a.width - b.width) < 3 && abs(a.height - b.height) < 3
         }
         switch e.kind {
-        case .wow, .files, .settings, .browser, .store:
+        case .wow, .files, .settings, .browser, .store, .photos:
             let zoomed = CGRect(x: 0, y: Self.dockReserve, width: size.width, height: size.height - Self.menuHeight - Self.dockReserve)
             if let saved = e.zoomSaved, near(e.frame, zoomed) {
                 e.frame = saved
@@ -1121,7 +1142,7 @@ final class BureauHub {
 
     func toggleFullScreen(_ e: BureauEntry, index: Int?) {
         switch e.kind {
-        case .wow, .files, .settings, .browser, .store:
+        case .wow, .files, .settings, .browser, .store, .photos:
             if let saved = e.savedFrame {
                 e.frame = saved
                 e.savedFrame = nil
@@ -1206,6 +1227,7 @@ final class BureauHub {
     private func close(_ e: BureauEntry) {
         e.process?.stop()
         e.browser?.closeAll()
+        if e.kind == .photos { photos.stop() }
         remove(e)
     }
 
@@ -1259,6 +1281,9 @@ final class BureauHub {
         case "files":
             showFiles()
             view?.bounceOnce(item.key)
+        case "photos":
+            showPhotos()
+            view?.bounceOnce(item.key)
         case "browser":
             showBrowser()
             view?.bounceOnce(item.key)
@@ -1302,6 +1327,15 @@ final class BureauHub {
         let w: CGFloat = min(820, size.width - 40), h: CGFloat = min(540, size.height - Self.menuHeight - Self.dockReserve - 16)
         e.frame = CGRect(x: ((size.width - w) / 2).rounded(), y: (size.height - Self.menuHeight - 8 - h).rounded(), width: w, height: h)
         add(e)
+    }
+
+    /// The iPhone's photo library (BureauPhotos).
+    private func showPhotos() {
+        let e = BureauEntry(.photos, key: "photos", name: "Photos")
+        let w: CGFloat = min(1020, size.width - 50), h: CGFloat = min(680, size.height - Self.menuHeight - Self.dockReserve - 16)
+        e.frame = CGRect(x: ((size.width - w) / 2).rounded(), y: (size.height - Self.menuHeight - 8 - h).rounded(), width: w, height: h)
+        add(e)
+        photos.start()
     }
 
     /// The Dock's icon that `match` picks, opened as a click on it would (the Store's Open button).
@@ -1986,6 +2020,7 @@ final class BureauUIView: UIView {
         case .files: v = BureauWindowView(title: hub.files.title, content: BureauFilesView(), back: true, unified: true)
         case .settings: v = BureauWindowView(title: "", content: BureauSettingsView(), back: false, unified: true)
         case .store: v = BureauWindowView(title: "", content: BureauStoreView(), back: false, unified: true)
+        case .photos: v = BureauWindowView(title: "", content: BureauPhotosView(), back: false, unified: true)
         case .browser:
             let w = BureauWindowView(title: "", content: BureauBrowserView(browser: e.browser ?? BureauBrowser()), back: false, unified: true)
             if e.browser?.app != nil { w.barHeight = BureauHub.titleHeight }
@@ -2113,6 +2148,8 @@ final class BureauUIView: UIView {
             settingsChanged()
         case .store:
             storeChanged()
+        case .photos:
+            photosChanged()
         case .browser:
             browserChanged(e)
         }
@@ -2122,6 +2159,11 @@ final class BureauUIView: UIView {
     func storeChanged() {
         guard let e = hub.entries.first(where: { $0.kind == .store }), let w = e.view as? BureauWindowView else { return }
         (w.content as? BureauStoreView)?.refresh()
+    }
+
+    func photosChanged() {
+        guard let e = hub.entries.first(where: { $0.kind == .photos }), let w = e.view as? BureauWindowView else { return }
+        (w.content as? BureauPhotosView)?.refresh()
     }
 
     func settingsChanged() {
@@ -2238,7 +2280,7 @@ final class BureauUIView: UIView {
             put(canvas.bounds)
             (v as? BureauHostView)?.place(desk: hub.size, k: k)
             updateTitleBars(e)
-        case .wow, .files, .settings, .browser, .store:
+        case .wow, .files, .settings, .browser, .store, .photos:
             if let bv = (v as? BureauWindowView)?.content as? BureauBrowserView { bv.k = k }
             put(rect(e.frame))
             (v as? BureauWindowView)?.place(k: k, full: e.isFull, showBar: hub.revealed === e)
@@ -2543,7 +2585,7 @@ final class BureauUIView: UIView {
             if let p = e.process, !p.running || (!p.status.isEmpty && !p.status.hasSuffix("…")) { stopBounce(e.key) }
         }
         // Settings' pages that show what changes on its own (apps being added, the pairing file, the log's size).
-        if [.apps, .jit, .log].contains(hub.settings.page), hub.entries.contains(where: { $0.kind == .settings }) {
+        if [.apps, .jit, .log, .passwords].contains(hub.settings.page), hub.entries.contains(where: { $0.kind == .settings }) {
             settingsChanged()
         }
         // The Store's copies under way move on their own.
@@ -2586,6 +2628,7 @@ final class BureauUIView: UIView {
         case "browser": image = DeskIcons.own("safari") ?? DeskIcons.browser
         case "settings": image = DeskIcons.own("settings") ?? DeskIcons.settings
         case "store": image = DeskIcons.store
+        case "photos": image = DeskIcons.own("photos") ?? Self.symbolIcon("photo.on.rectangle.angled", background: UIColor(red: 0.95, green: 0.45, blue: 0.2, alpha: 1))
         case "wow": image = Self.gameIcon()
         case let key where key.hasPrefix("web:"):
             image = BureauWebApps.shared.apps.first { $0.key == key }.flatMap { BureauWebApps.shared.icon($0) }
@@ -3242,6 +3285,8 @@ struct BureauScreen: View {
     @State private var deletingGame = false
     /// A page the browser's share button gives to iOS's share sheet.
     @State private var sharingURL: URL?
+    /// What became of an export from Passwords.
+    @State private var passwordsNote: String?
     @ObservedObject private var jit = JITCoordinator.shared
     /// Bumped when a display comes or goes: the desk starts again where it now belongs.
     @State private var generation = 0
@@ -3277,6 +3322,11 @@ struct BureauScreen: View {
         } message: {
             Text(DeskText.t("game.delete.message"))
         }
+        .alert(DeskText.t("Passwords"), isPresented: Binding(get: { passwordsNote != nil }, set: { if !$0 { passwordsNote = nil } })) {
+            Button(DeskText.t("OK")) {}
+        } message: {
+            Text(passwordsNote ?? "")
+        }
         .sheet(isPresented: $sharingLog) { BureauShareSheet(items: [HengeLog.logFileURL]) }
         .sheet(isPresented: Binding(get: { sharingURL != nil }, set: { if !$0 { sharingURL = nil } })) {
             BureauShareSheet(items: [sharingURL as Any])
@@ -3301,6 +3351,7 @@ struct BureauScreen: View {
                 pickingApp = true
             case "jit": jit.showSetup = true
             case "log": sharingLog = true
+            case "passwords": passwordsNote = note.userInfo?["text"] as? String
             case "deleteGame": deletingGame = true
             case "share": sharingURL = note.userInfo?["url"] as? URL
             default: break

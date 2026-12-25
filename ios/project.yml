@@ -110,6 +110,8 @@ targets:
       - target: HengeMacProcess
       # World of Warcraft's own process (experimental, WoWFiles.swift). Embedded into PlugIns/.
       - target: HengeWoWProcess
+      # What makes iOS's Passwords app offer Zereth in its export. Embedded into PlugIns/.
+      - target: HengePasswords
     preBuildScripts:
       - name: Build the engine
         script: |
@@ -196,6 +198,28 @@ targets:
       # StikJIT 1.9.0 (MPL-2.0, with idevice under MIT), unmodified; embedded by the app's Embed StikJIT.
       - framework: deps/StikJIT.xcframework
         embed: false
+
+  # The credential provider without which iOS doesn't list Zereth where Passwords exports to another app.
+  HengePasswords:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: HengePasswords
+        excludes:
+          - "Info.plist"
+          - "HengePasswords.entitlements"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: $(HENGE_BUNDLE_IDENTIFIER).Passwords
+        INFOPLIST_FILE: HengePasswords/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        APPLICATION_EXTENSION_API_ONLY: YES
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: HengePasswords/HengePasswords.entitlements
+        TARGETED_DEVICE_FAMILY: "1,2"
+    dependencies:
+      - sdk: AuthenticationServices.framework
 
   # A Mac app in a process of its own (experimental, Henge/MacProcess.swift): started as the JIT helper is, which then
   # attaches to it and grants it executable memory as it does Henge X. It runs the app as Henge X does, with the same

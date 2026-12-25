@@ -65,6 +65,15 @@
 	<string>Zereth can use the volume buttons as the trackpad's mouse buttons, which needs the camera active (no video is recorded, saved or shown), and sites you allow can use the camera for calls.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Sites and apps you allow on the desk can use the microphone for calls and dictation.</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>Zereth asks for Face ID before it fills a password in a page.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>The desk’s Photos shows your library and copies the pictures you choose to its Downloads.</string>
+	<key>NSUserActivityTypes</key>
+	<array>
+		<string>ASCredentialExchangeActivity</string>
+		<string>ASCredentialExchangeActivityType</string>
+	</array>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Zereth uses the local network to pair with this iPhone for JIT, without a computer.</string>
 	<key>UIApplicationSceneManifest</key>

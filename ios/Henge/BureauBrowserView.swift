@@ -27,6 +27,9 @@ final class BureauBrowserView: UIView {
     private var startTiles: [UIView] = []
     private let panel = UIView()
     private var rowViews: [RowView] = []
+    /// The logins offered under a sign-in's field.
+    private let fillPanel = UIView()
+    private var fillViews: [RowView] = []
     private let dim = UIView(), sheet = UIView(), sheetTitle = UILabel(), sheetMessage = UILabel(), sheetField = UILabel()
     private let okButton = UILabel(), cancelButton = UILabel()
     private let sideView = UIView(), sideLine = UIView()
@@ -81,6 +84,8 @@ final class BureauBrowserView: UIView {
         field.clipsToBounds = true
         panel.isHidden = true
         addSubview(panel)
+        fillPanel.isHidden = true
+        addSubview(fillPanel)
         dim.isHidden = true
         addSubview(dim)
         sheet.isHidden = true
@@ -159,6 +164,7 @@ final class BureauBrowserView: UIView {
         layoutSide(l)
         layoutFind(l)
         layoutPanel(l)
+        layoutFill(l)
         layoutSheet(l)
     }
 
@@ -369,11 +375,8 @@ final class BureauBrowserView: UIView {
         }
     }
 
-    private func layoutPanel(_ l: BureauBrowser.Layout) {
-        guard let p = l.panel else {
-            panel.isHidden = true
-            return
-        }
+    /// A panel over the page.
+    private func float(_ panel: UIView, _ p: CGRect) {
         panel.isHidden = false
         bringSubviewToFront(panel)
         panel.frame = R(p)
@@ -386,6 +389,35 @@ final class BureauBrowserView: UIView {
         panel.layer.shadowOpacity = 0.22
         panel.layer.shadowRadius = 18 * k
         panel.layer.shadowOffset = CGSize(width: 0, height: 8 * k)
+    }
+
+    /// The logins kept for the page's site, with a key each, as Safari offers them.
+    private func layoutFill(_ l: BureauBrowser.Layout) {
+        guard let p = l.fill, let f = browser.fill else {
+            fillPanel.isHidden = true
+            return
+        }
+        float(fillPanel, p)
+        while fillViews.count < l.fillRows.count {
+            let r = RowView()
+            fillPanel.addSubview(r)
+            fillViews.append(r)
+        }
+        while fillViews.count > l.fillRows.count { fillViews.removeLast().removeFromSuperview() }
+        for (i, rv) in fillViews.enumerated() {
+            rv.frame = R(l.fillRows[i].offsetBy(dx: -p.minX, dy: -p.minY))
+            let e = f.logins[i]
+            rv.set(symbol: f.code ? "number" : "key.fill", title: e.user.isEmpty ? e.title : e.user, detail: e.hosts.first ?? "",
+                   highlighted: false, k: k)
+        }
+    }
+
+    private func layoutPanel(_ l: BureauBrowser.Layout) {
+        guard let p = l.panel else {
+            panel.isHidden = true
+            return
+        }
+        float(panel, p)
         while rowViews.count < l.rows.count {
             let r = RowView()
             panel.addSubview(r)

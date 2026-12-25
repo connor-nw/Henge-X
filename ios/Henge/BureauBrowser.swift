@@ -42,6 +42,18 @@ final class BureauBrowser: NSObject {
         let target: String
     }
 
+    /// A sign-in's field in front in the page, and the logins kept for its site (BureauPasswords), offered under it.
+    struct Fill {
+        let code: Bool
+        /// The page asks for a password too, not a user name alone (which needs no Face ID).
+        let secret: Bool
+        let host: String
+        let frame: WKFrameInfo
+        /// The field in the page's view; nil in a frame of the page, whose place isn't known.
+        let field: CGRect?
+        let logins: [BureauPasswords.Entry]
+    }
+
     /// A page's alert, confirmation or prompt (window.alert/confirm/prompt), shown as Safari's sheet.
     struct Dialog {
         enum Kind { case alert, confirm, prompt }
@@ -75,6 +87,7 @@ final class BureauBrowser: NSObject {
     private(set) var suggestions: [Suggestion] = []
     private(set) var highlighted = 0
     private(set) var dialog: Dialog?
+    private(set) var fill: Fill?
     /// The sidebar (Favorites, the recent History), the tabs' overview, and Find in the page (⌘F).
     private(set) var sidebarShown = false
     private(set) var overview = false
@@ -136,6 +149,8 @@ final class BureauBrowser: NSObject {
         var content = CGRect.zero
         var panel: CGRect?
         var rows: [CGRect] = []
+        var fill: CGRect?
+        var fillRows: [CGRect] = []
         var sheet: CGRect?
         var sheetField: CGRect?
         var ok: CGRect?
@@ -235,6 +250,20 @@ final class BureauBrowser: NSObject {
             l.panel = panel
             l.rows = suggestions.indices.map { CGRect(x: panel.minX + 6, y: panel.minY + 6 + CGFloat($0) * rowH, width: panel.width - 12, height: rowH) }
         }
+        if let f = fill, dialog == nil, !editing, !overview {
+            let c = l.content, rowH: CGFloat = 40, w: CGFloat = 300, h = CGFloat(f.logins.count) * rowH + 12
+            var at = CGPoint(x: c.midX - w / 2, y: c.minY + 12)
+            if let r = f.field {
+                // Under the field, or over it when there is no room.
+                let s = pageScale / max(k, 0.01)
+                at = CGPoint(x: c.minX + r.minX * s, y: c.minY + r.maxY * s + 6)
+                if at.y + h > c.maxY - 4 { at.y = c.minY + r.minY * s - h - 6 }
+            }
+            let panel = CGRect(x: min(max(at.x, c.minX + 8), max(c.maxX - w - 8, c.minX)).rounded(),
+                               y: min(max(at.y, c.minY + 4), max(c.maxY - h - 4, c.minY)).rounded(), width: w, height: h)
+            l.fill = panel
+            l.fillRows = f.logins.indices.map { CGRect(x: panel.minX + 6, y: panel.minY + 6 + CGFloat($0) * rowH, width: w - 12, height: rowH) }
+        }
         if let d = dialog {
             let w: CGFloat = 360, c = l.content
             let fieldH: CGFloat = d.kind == .prompt ? 36 : 0
@@ -298,6 +327,7 @@ final class BureauBrowser: NSObject {
         let l = layout(size)
         guard dialog == nil, !overview, current?.webView != nil, current?.start == false, l.content.contains(p) else { return false }
         if let panel = l.panel, panel.contains(p) { return false }
+        if let panel = l.fill, panel.contains(p) { return false }
         return true
     }
 
@@ -339,6 +369,10 @@ final class BureauBrowser: NSObject {
         }
         if let panel = l.panel, panel.contains(p) {
             if let i = l.rows.firstIndex(where: { $0.contains(p) }) { choose(suggestions[i]) }
+            return
+        }
+        if let panel = l.fill, panel.contains(p) {
+            if let i = l.fillRows.firstIndex(where: { $0.contains(p) }) { fillIn(i) }
             return
         }
         if let bar = l.findBar, bar.contains(p) {
@@ -465,6 +499,7 @@ final class BureauBrowser: NSObject {
             if code == 53 || code == 36 || code == 76 { setOverview(false) }
             return true
         }
+        if fill != nil, code == 53 { fill = nil; onChange?(); return true }
         if flags & Self.command != 0, shortcut(code: code, flags: flags) { return true }
         if editing { return fieldKey(code: code, chars: chars, flags: flags) }
         if finding { return findKey(code: code, chars: chars, flags: flags) }
@@ -721,6 +756,7 @@ final class BureauBrowser: NSObject {
     func select(_ i: Int) {
         guard tabs.indices.contains(i), i != active else { return }
         if editing { endEditing() }
+        fill = nil
         active = i
         saveSession()
         onChange?()
@@ -731,6 +767,7 @@ final class BureauBrowser: NSObject {
 
     func closeTab(_ i: Int) {
         guard tabs.indices.contains(i) else { return }
+        fill = nil
         let t = tabs.remove(at: i)
         t.observers.forEach { $0.invalidate() }
         t.webView?.stopLoading()
@@ -799,6 +836,44 @@ final class BureauBrowser: NSObject {
         }
     }
 
+    // MARK: passwords
+
+    /// The page says whether a sign-in's field has the caret (BureauPasswords.script).
+    func signInField(_ kind: String, secret: Bool, at field: CGRect?, frame: WKFrameInfo, in web: WKWebView?) {
+        guard let web, web === current?.webView else { return }
+        let host = frame.securityOrigin.host
+        var new: Fill?
+        if !kind.isEmpty, frame.securityOrigin.protocol == "https", !host.isEmpty {
+            let logins = Array(BureauPasswords.shared.logins(for: host, code: kind == "code").prefix(5))
+            if !logins.isEmpty {
+                new = Fill(code: kind == "code", secret: secret, host: host, frame: frame, field: field, logins: logins)
+            }
+        }
+        if new == nil && fill == nil { return }
+        fill = new
+        onChange?()
+    }
+
+    private func fillIn(_ i: Int) {
+        guard let f = fill, let login = f.logins[safe: i], let web = current?.webView else { return }
+        fill = nil
+        onChange?()
+        Task {
+            var password = "", code = ""
+            if f.secret || f.code {
+                guard let s = await BureauPasswords.shared.secret(of: login) else {
+                    Self.log("a login wasn't unlocked")
+                    return
+                }
+                password = s.password
+                code = s.code?.now() ?? ""
+            }
+            let values: [String: Any] = ["host": f.host, "user": login.user, "password": password, "code": code]
+            let done = try? await web.callAsyncJavaScript(BureauPasswords.fill, arguments: values, in: f.frame, contentWorld: BureauPasswords.world)
+            Self.log("a login on \(f.host): \(done as? String ?? "the page didn't answer")")
+        }
+    }
+
     // MARK: pages
 
     private lazy var configuration: WKWebViewConfiguration = {
@@ -813,6 +888,9 @@ final class BureauBrowser: NSObject {
         // WebKit names itself as Safari does, which it is the engine of: without it sites take it for an unknown browser.
         let v = UIDevice.current.systemVersion.split(separator: ".").prefix(2).joined(separator: ".")
         c.applicationNameForUserAgent = "Version/\(v) Safari/605.1.15"
+        c.userContentController.addUserScript(WKUserScript(source: BureauPasswords.script, injectionTime: .atDocumentEnd,
+                                                           forMainFrameOnly: false, in: BureauPasswords.world))
+        c.userContentController.add(BureauPasswords.Messages(self), contentWorld: BureauPasswords.world, name: BureauPasswords.handler)
         if let app {
             c.preferences.javaScriptCanOpenWindowsAutomatically = true // a sign-in's window
             c.userContentController.addUserScript(WKUserScript(source: BureauWebApps.script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
@@ -1024,6 +1102,13 @@ extension BureauBrowser: WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate 
 
     func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
         download.delegate = self
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        if webView === current?.webView, fill != nil {
+            fill = nil
+            onChange?()
+        }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

@@ -82,6 +82,7 @@ sign() { codesign --force --sign - --timestamp=none "$@"; }
 for fw in "$SAPP"/Frameworks/*.framework; do [ -d "$fw" ] && sign "$fw"; done
 for lib in "$SAPP"/Frameworks/*.dylib; do [ -f "$lib" ] && sign "$lib"; done
 for ex in "$SAPP"/PlugIns/*.appex; do [ -d "$ex" ] && sign "$ex"; done
+sign --entitlements "$IOS/HengePasswords/HengePasswords.entitlements" "$SAPP/PlugIns/HengePasswords.appex"
 sign --entitlements "$ENT" "$SAPP"
 EMBEDDED=$(codesign -d --entitlements - "$SAPP" 2>&1 || true)
 # Every key the entitlements file asks for must be in the signature.
