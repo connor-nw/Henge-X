@@ -100,11 +100,29 @@ static NSArray<NSString *> *arguments_for(NSString *app, NSString *exe) {
     if (chromium) {
         NSString *data = [NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject
             stringByAppendingPathComponent:[@"Mac Apps/" stringByAppendingString:app.lastPathComponent.stringByDeletingPathExtension]];
+#if TARGET_OS_IPHONE
+        /* An Electron app keeps its sockets in that folder, and a socket's path holds 103 characters: the app group's own
+           takes 76 of them, so the folder goes right under it, by the program's name (Visual Studio Code stopped at
+           "listen EINVAL ... 1.15-main.sock", 25/12/2026). */
+        if (electron) {
+            NSString *name = exe.lastPathComponent;
+            NSString *group = NSHomeDirectory().stringByDeletingLastPathComponent;
+            if ([NSHomeDirectory().lastPathComponent isEqualToString:@"Home"])
+                data = [group stringByAppendingPathComponent:name.length > 10 ? [name substringToIndex:10] : name];
+        }
+#endif
         [[NSFileManager defaultManager] createDirectoryAtPath:data withIntermediateDirectories:YES attributes:nil error:nil];
         [args addObject:[@"--user-data-dir=" stringByAppendingString:data]];
-        if (electron && !getenv("HENGE_TL_ELECTRON_SINGLE"))
-            /* Electron does not run as one process (its windows wait for a renderer that never comes): its helpers run
-               as processes inside Henge, as few as it allows. */
+#if TARGET_OS_IPHONE
+        /* A helper is another copy of the program with 32 GB of pools and a 16 GB heap cage of its own: the phone's 64 GB
+           of high addresses hold one such set, the browser's. One process, then (HENGE_TL_ELECTRON_HELPERS: not). */
+        BOOL electron_helpers = electron && getenv("HENGE_TL_ELECTRON_HELPERS");
+#else
+        BOOL electron_helpers = electron && !getenv("HENGE_TL_ELECTRON_SINGLE");
+#endif
+        if (electron_helpers)
+            /* Electron with its helpers as processes inside Henge, as few as it allows (as one process, its windows were
+               seen to wait for a renderer that never came). */
             [args addObjectsFromArray:@[
                 @"--in-process-gpu", @"--enable-features=NetworkServiceInProcess2", @"--renderer-process-limit=1",
                 @"--disable-site-isolation-trials", @"--disable-features=RemoteCoreAnimationAPI,SpareRendererForSitePerProcess",
@@ -123,9 +141,12 @@ static NSArray<NSString *> *arguments_for(NSString *app, NSString *exe) {
                 @"InitialWebUI,InitialWebUIWithoutExtensions",
             ]];
         else if (electron)
-            /* Electron as one process (HENGE_TL_ELECTRON_SINGLE): its Node.js has already enabled V8's WebAssembly
-               trap handler in this process, and the renderer's second enabling would be fatal. */
-            [args addObjectsFromArray:@[@"--single-process", @"--disable-features=RemoteCoreAnimationAPI,WebAssemblyTrapHandler"]];
+            /* Electron as one process: its Node.js has already enabled V8's WebAssembly trap handler in this process, and
+               the renderer's second enabling would be fatal. One renderer for everything, as for Helium below. */
+            [args addObjectsFromArray:@[
+                @"--single-process", @"--renderer-process-limit=1", @"--process-per-site", @"--disable-site-isolation-trials",
+                @"--disable-features=RemoteCoreAnimationAPI,WebAssemblyTrapHandler,SpareRendererForSitePerProcess",
+            ]];
         else
             /* One renderer for every site, and no spare one: each renderer (and each worker) is a V8 isolate, and each
                isolate reserves about 1 GB of address space for its pointer tables. On a 4K external display Helium

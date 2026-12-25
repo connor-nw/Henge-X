@@ -91,10 +91,14 @@ final class DeskControlView: UIView {
             BureauHub.log("the desk's button: the keyboard (touch)")
             MacScreenHub.shared.view?.toggleKeyboard()
         }, for: .primaryActionTriggered)
+        // Held: iOS's own menu (its look, its animation), as on any iPhone button.
         button.showsMenuAsPrimaryAction = false
         button.menu = UIMenu(children: [UIDeferredMenuElement.uncached { done in done(Self.menuItems()) }])
+        button.isContextMenuInteractionEnabled = true
         let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
         pan.maximumNumberOfTouches = 1
+        // Alongside the hold: a finger held for the menu that rolls a little must not take it away.
+        pan.delegate = self
         button.addGestureRecognizer(pan)
         addSubview(stick)
         stick.owner = self
@@ -144,8 +148,14 @@ final class DeskControlView: UIView {
         }
     }
 
+    /// The look it was given last: restyled only when light or dark changes, since a new image or glass during a
+    /// press would cut the press short.
+    private var styledLight: Bool?
+
     private func restyle() {
         let light = DeskTheme.lightMode
+        guard styledLight != light else { return }
+        styledLight = light
         overrideUserInterfaceStyle = light ? .light : .dark
         if #available(iOS 26.0, *) {
             glass.effect = UIGlassEffect(style: .regular)
@@ -243,11 +253,14 @@ final class DeskControlView: UIView {
     // MARK: moving it
 
     @objc private func panned(_ g: UIPanGestureRecognizer) {
+        let t = g.translation(in: self)
         switch g.state {
-        case .began:
-            begin()
-        case .changed:
-            let t = g.translation(in: self)
+        case .began, .changed:
+            if dragCenter == nil {
+                // Moving starts past 22 pt, never while the menu shows: a finger held for the menu rolls a little.
+                guard !button.menuShowing, hypot(t.x, t.y) >= 22 else { return }
+                begin()
+            }
             drag(to: CGPoint(x: dragFrom.x + t.x, y: dragFrom.y + t.y))
         case .ended, .cancelled, .failed:
             end(how: "finger")
@@ -431,15 +444,27 @@ final class DeskStickView: UIView {
     }
 }
 
-/// The button, which knows when its menu shows: a drag then belongs to the menu, not to moving it.
+extension DeskControlView: UIGestureRecognizerDelegate {
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+}
+
+/// The button, which knows when its menu shows (a drag then belongs to the menu), and says in the log each step of
+/// iOS's menu, to see where it stops if it doesn't come.
 final class DeskControlButton: UIButton {
     private(set) var menuShowing = false
+
+    override func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
+                                         configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        let c = super.contextMenuInteraction(interaction, configurationForMenuAtLocation: location)
+        BureauHub.log("the desk's button: held, iOS asks for its menu (\(c == nil ? "none given" : "given"))")
+        return c
+    }
 
     override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration,
                                          animator: (any UIContextMenuInteractionAnimating)?) {
         super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
         menuShowing = true
-        BureauHub.log("the desk's button: its menu (touch)")
+        BureauHub.log("the desk's button: its menu shows")
     }
 
     override func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration,

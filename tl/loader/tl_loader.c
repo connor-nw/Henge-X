@@ -832,7 +832,9 @@ static void chromium_fixups(TlImage *im) {
     if (!found || !at) return;
     const uint32_t *ins = (const uint32_t *)(uintptr_t)at;
     int ret = -1;
-    for (int i = 0; i < 48; i++)
+    /* Electron 43 (Visual Studio Code) returns at the 54th instruction, Electron 45 (Claude) sooner. */
+    enum { SCAN = 128 };
+    for (int i = 0; i < SCAN; i++)
         if (ins[i] == 0xD65F03C0u) { ret = i; break; }
     if (ret < 2) return;
     int epi = ret;
@@ -843,7 +845,7 @@ static void chromium_fixups(TlImage *im) {
         if ((w & 0xFF000000u) != 0xB5000000u) continue; /* cbnz Xn */
         int32_t off = (int32_t)(w << 8) >> 13;           /* imm19, sign-extended */
         int t = i + off;
-        if (t <= ret || t >= 48 || !is_brk(ins[t])) continue;
+        if (t <= ret || t >= SCAN || !is_brk(ins[t])) continue;
         uint32_t patched = (w & 0xFF00001Fu) | ((uint32_t)(epi - i) & 0x7FFFFu) << 5;
         code_write((void *)(ins + i), &patched, 4);
         code_finish((void *)(ins + i), 4);
@@ -2878,6 +2880,14 @@ static void *room_place_prot(size_t len, int prot) {
     size_t align = TL_PAGE;
     while (align * 2 <= len && align < ((size_t)32 << 30)) align *= 2;
     if (slack && align < ((size_t)4 << 30)) align = (size_t)4 << 30;
+    /* V8's sandbox (the padded request) tries smaller and smaller sizes down to 8 GB. At 32 or 16 GB it would take the
+       place kept for Oilpan's cage, which has no smaller size to fall back to: "Oilpan: CagedHeap reservation" ended
+       Claude (Electron 45, 25/12/2026), where Node sets V8 up before Blink's heap. Helium asks in the other order and
+       ends with 8 GB too. */
+    if (slack && len > ((size_t)8 << 30)) {
+        tl_log("a %.1f GB sandbox refused: 8 GB is what fits beside Oilpan's cage", (double)len / (1 << 30));
+        return NULL;
+    }
     uint8_t *lo = g_host->high_room[0], *hi = lo;
     for (int i = 0; i < g_host->high_rooms; i++) {
         if ((uint8_t *)g_host->high_room[i] < lo) lo = g_host->high_room[i];

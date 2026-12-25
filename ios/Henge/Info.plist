@@ -62,7 +62,9 @@
 		<string>_remotepairing._tcp</string>
 	</array>
 	<key>NSCameraUsageDescription</key>
-	<string>Zereth can use the volume buttons as the trackpad's mouse buttons. Receiving those presses needs the camera active; no video is recorded, saved or shown.</string>
+	<string>Zereth can use the volume buttons as the trackpad's mouse buttons, which needs the camera active (no video is recorded, saved or shown), and sites you allow can use the camera for calls.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Sites and apps you allow on the desk can use the microphone for calls and dictation.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Zereth uses the local network to pair with this iPhone for JIT, without a computer.</string>
 	<key>UIApplicationSceneManifest</key>

@@ -60,7 +60,7 @@ final class BureauEntry {
         switch kind {
         case .files: return BureauFiles.toolbarHeight
         case .settings: return BureauSettings.toolbarHeight
-        case .browser: return BureauBrowser.toolbarHeight
+        case .browser: return browser?.barHeight ?? BureauBrowser.toolbarHeight
         case .store: return BureauStore.toolbarHeight
         default: return BureauHub.titleHeight
         }
@@ -74,7 +74,7 @@ final class BureauEntry {
         switch kind {
         case .files: return DeskText.t("Files")
         case .settings: return DeskText.t("Settings")
-        case .browser: return BureauBrowser.appName
+        case .browser: return browser?.app?.name ?? BureauBrowser.appName
         case .store: return DeskText.t("Store")
         default: return name
         }
@@ -483,6 +483,7 @@ final class BureauHub {
     private func makeDock() -> [BureauDockItem] {
         var items = [BureauDockItem(key: "files", name: "Files", app: nil),
                      BureauDockItem(key: "browser", name: BureauBrowser.appName, app: nil)]
+        for app in BureauWebApps.shared.apps { items.append(BureauDockItem(key: app.key, name: app.name, app: nil)) }
         for app in MacAppsStore.shared.apps where app.url.pathExtension.lowercased() == "app" {
             items.append(BureauDockItem(key: app.url.path, name: app.name, app: app))
         }
@@ -1268,6 +1269,9 @@ final class BureauHub {
             if let app = item.app {
                 open(app)
                 view?.bounce(item.key)
+            } else if let web = BureauWebApps.shared.apps.first(where: { $0.key == item.key }) {
+                openWebApp(web)
+                view?.bounceOnce(item.key)
             }
         }
     }
@@ -1307,16 +1311,43 @@ final class BureauHub {
 
     /// The browser, Safari's window: large, under the menu bar.
     private func showBrowser() {
-        if let e = entries.first(where: { $0.kind == .browser }) {
+        if let e = entries.first(where: { $0.key == "browser" }) {
             focus(e)
             return
         }
         openBrowserWindow(private: false)
     }
 
+    /// A site's window as an app (BureauWebApps); its links to other sites open in the browser.
+    private func openWebApp(_ app: BureauWebApp) {
+        let e = BureauEntry(.browser, key: app.key, name: app.name)
+        let b = BureauBrowser(restore: false, app: app)
+        e.browser = b
+        b.onExternal = { [weak self] url in
+            guard let self else { return }
+            self.showBrowser()
+            guard let front = self.focused?.browser, front.app == nil else { return }
+            if front.current?.start == true { front.go(url) } else { front.newTab(url) }
+        }
+        b.onChange = { [weak self, weak e] in
+            guard let self, let e else { return }
+            self.view?.browserChanged(e)
+        }
+        b.onEmpty = { [weak self, weak e] in
+            guard let self, let e else { return }
+            self.close(e)
+        }
+        let others = entries.filter { $0.browser?.app != nil }.count
+        let w: CGFloat = min(1080, size.width - 60), h: CGFloat = min(760, size.height - Self.menuHeight - Self.dockReserve - 12)
+        let step = CGFloat(others % 4) * 18
+        e.frame = CGRect(x: ((size.width - w) / 2 + step).rounded(), y: (size.height - Self.menuHeight - 6 - h).rounded(), width: w, height: h)
+        add(e)
+        BureauBrowser.log("\(app.name): window \(Int(w))x\(Int(h))")
+    }
+
     /// A browser window (⌘N), or a private one (⇧⌘N): the first opens the tabs left open, the others a new tab.
     private func openBrowserWindow(private isPrivate: Bool) {
-        let others = entries.filter { $0.kind == .browser }.count
+        let others = entries.filter { $0.key == "browser" }.count
         let e = BureauEntry(.browser, key: "browser", name: BureauBrowser.appName)
         let b = BureauBrowser(private: isPrivate, restore: others == 0)
         e.browser = b
@@ -1740,6 +1771,7 @@ final class BureauUIView: UIView {
         canvas.addSubview(stackView)
         UIDevice.current.isBatteryMonitoringEnabled = true
         NotificationCenter.default.addObserver(self, selector: #selector(themeChanged), name: DeskTheme.changed, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(iconsArrived), name: BureauBrowserStore.iconsChanged, object: nil)
         applyTheme()
         noteLabel.textColor = UIColor(white: 1, alpha: 0.9)
         noteLabel.backgroundColor = UIColor(white: 0, alpha: 0.6)
@@ -1874,6 +1906,12 @@ final class BureauUIView: UIView {
 
     @objc private func themeChanged() { applyTheme() }
 
+    /// A site's icon came: the Dock's web apps wear theirs.
+    @objc private func iconsArrived() {
+        let missing = hub.dock.contains { $0.key.hasPrefix("web:") && iconCache[$0.key] == nil }
+        if missing { dockChanged() }
+    }
+
     /// The wallpaper, the glass and the menu bar's colours, as DeskTheme now has them.
     private func applyTheme() {
         wallpaperView.image = DeskTheme.image
@@ -1950,6 +1988,7 @@ final class BureauUIView: UIView {
         case .store: v = BureauWindowView(title: "", content: BureauStoreView(), back: false, unified: true)
         case .browser:
             let w = BureauWindowView(title: "", content: BureauBrowserView(browser: e.browser ?? BureauBrowser()), back: false, unified: true)
+            if e.browser?.app != nil { w.barHeight = BureauHub.titleHeight }
             w.isUserInteractionEnabled = true // its pages take fingers (touchTarget)
             v = w
         }
@@ -2548,6 +2587,10 @@ final class BureauUIView: UIView {
         case "settings": image = DeskIcons.own("settings") ?? DeskIcons.settings
         case "store": image = DeskIcons.store
         case "wow": image = Self.gameIcon()
+        case let key where key.hasPrefix("web:"):
+            image = BureauWebApps.shared.apps.first { $0.key == key }.flatMap { BureauWebApps.shared.icon($0) }
+            // Until the site's icon comes (iconsArrived).
+            if image == nil { return Self.symbolIcon("globe", background: UIColor(white: 0.35, alpha: 1)) }
         default:
             image = item.app.flatMap { Self.appIcon($0.url) } ?? Self.symbolIcon("app.fill", background: UIColor(white: 0.35, alpha: 1))
         }
@@ -2750,6 +2793,8 @@ final class BureauWindowView: UIView {
     private let lights = [UIView(), UIView(), UIView()]
     private let hasBack: Bool
     private let unified: Bool
+    /// The traffic lights' bar when it isn't the usual one (a web app's title bar).
+    var barHeight: CGFloat?
     private var k: CGFloat = 1
     private var full = false
     var title: String {
@@ -2769,7 +2814,7 @@ final class BureauWindowView: UIView {
         body.layer.borderColor = DeskPalette.border.cgColor
         bar.backgroundColor = unified ? .clear : DeskPalette.titleBar
         backLabel.textColor = DeskPalette.title(active: true)
-        if unified { content.backgroundColor = DeskPalette.window }
+        if unified, barHeight == nil { content.backgroundColor = DeskPalette.window } // a web app wears its page's colour
         BureauLights.style(lights, active: active, k: k)
         layer.shadowOpacity = full ? 0 : active ? 0.42 : 0.24
         layer.shadowRadius = (active ? 34 : 14) * k
@@ -2812,7 +2857,7 @@ final class BureauWindowView: UIView {
         applyActive() // the appearance may have changed
         self.k = k
         self.full = full
-        let t = (unified ? BureauFiles.toolbarHeight : BureauHub.titleHeight) * k
+        let t = (barHeight ?? (unified ? BureauFiles.toolbarHeight : BureauHub.titleHeight)) * k
         let radius = full ? 0 : 12 * k
         body.frame = bounds
         body.layer.cornerRadius = radius
@@ -3189,7 +3234,8 @@ struct BureauScreen: View {
     @State private var pickingPhoto = false
     @State private var photo: PhotosPickerItem?
     @State private var pickingApp = false
-    /// The Store's folder, in iCloud Drive or another place of the Files app.
+    /// What the file picker is for: a Mac app to add, or the Store's folder (in iCloud Drive or another place of the
+    /// Files app). One picker for both: a second presentation modifier on the screen is one more thing in the way.
     @State private var pickingStoreFolder = false
     @State private var sharingLog = false
     /// Settings › Apps asked to take World of Warcraft off this iPhone: the iPhone asks first.
@@ -3202,14 +3248,7 @@ struct BureauScreen: View {
 
     var body: some View {
         ZStack {
-            // Its own view: SwiftUI shows only one of two file importers put on the same view.
             Color.black.ignoresSafeArea()
-                .fileImporter(isPresented: $pickingStoreFolder, allowedContentTypes: [.folder]) { result in
-                    switch result {
-                    case .success(let url): StoreClient.shared.use(folder: url)
-                    case .failure(let error): BureauHub.log("Store: no folder chosen (\(error.localizedDescription))")
-                    }
-                }
             if onPhone { BureauDisplayView(external: false).ignoresSafeArea() }
             if let desk {
                 MacScreenView(screen: desk).ignoresSafeArea()
@@ -3220,8 +3259,16 @@ struct BureauScreen: View {
         .persistentSystemOverlays(.hidden)
         .modifier(BureauExternalModifier())
         .photosPicker(isPresented: $pickingPhoto, selection: $photo, matching: .images)
-        .fileImporter(isPresented: $pickingApp, allowedContentTypes: [.diskImage, .applicationBundle, .folder]) { result in
-            if case .success(let url) = result { MacAppsStore.shared.bring(in: url) }
+        .fileImporter(isPresented: $pickingApp,
+                      allowedContentTypes: pickingStoreFolder ? [.folder] : [.diskImage, .applicationBundle, .folder]) { result in
+            let forStore = pickingStoreFolder
+            pickingStoreFolder = false
+            switch result {
+            case .success(let url):
+                if forStore { StoreClient.shared.use(folder: url) } else { MacAppsStore.shared.bring(in: url) }
+            case .failure(let error):
+                BureauHub.log("\(forStore ? "Store" : "Mac Apps"): nothing chosen (\(error.localizedDescription))")
+            }
         }
         .sheet(isPresented: $jit.showSetup) { JITSetupFlow() }
         .alert(DeskText.t("game.delete.title"), isPresented: $deletingGame) {
@@ -3249,7 +3296,9 @@ struct BureauScreen: View {
             switch note.object as? String {
             case "photo": pickingPhoto = true
             case "app": pickingApp = true
-            case "storeFolder": pickingStoreFolder = true
+            case "storeFolder":
+                pickingStoreFolder = true
+                pickingApp = true
             case "jit": jit.showSetup = true
             case "log": sharingLog = true
             case "deleteGame": deletingGame = true

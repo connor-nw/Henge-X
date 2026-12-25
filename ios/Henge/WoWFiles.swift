@@ -77,7 +77,8 @@ enum WoWFiles {
     }
 
     /// Moves what the Mac sent (Documents/WoW-seed) into the game's home, each file over the one there, and says how
-    /// many. Off the main thread.
+    /// many. An update brings the game and its add-ons, never settings: once the game has its own WTF here (Config.wtf,
+    /// key bindings, macros, the add-ons' SavedVariables) or Fonts, the Mac's are left out. Off the main thread.
     @discardableResult
     static func takeSeed(into home: URL) -> Int {
         let fm = FileManager.default
@@ -87,7 +88,10 @@ enum WoWFiles {
         guard let walker = fm.enumerator(at: seed, includingPropertiesForKeys: [.isDirectoryKey]) else { return 0 }
         // The walker can name files under /private/var while the folder is /var: compare resolved path components.
         let root = seed.resolvingSymlinksInPath().standardizedFileURL.pathComponents
-        var moved = 0, failed = 0
+        // Decided before anything moves, so a first copy brings all of its own.
+        let own = ["WTF", "Fonts"].map { "Documents/_\(flavor)_/\($0)/" }
+            .filter { fm.fileExists(atPath: home.appendingPathComponent($0).path) }
+        var moved = 0, failed = 0, kept = 0
         for case let url as URL in walker {
             guard (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory != true else { continue }
             let parts = url.resolvingSymlinksInPath().standardizedFileURL.pathComponents
@@ -97,6 +101,10 @@ enum WoWFiles {
                 continue
             }
             let relative = parts.dropFirst(root.count).joined(separator: "/")
+            if own.contains(where: { relative.lowercased().hasPrefix($0.lowercased()) }) {
+                kept += 1
+                continue
+            }
             let to = home.appendingPathComponent(relative)
             try? fm.createDirectory(at: to.deletingLastPathComponent(), withIntermediateDirectories: true)
             try? fm.removeItem(at: to)
@@ -107,6 +115,7 @@ enum WoWFiles {
         }
         if failed == 0 { try? fm.removeItem(at: seed) }
         if moved + failed > 0 { log("took \(moved) files from the Mac into the game's folder\(failed > 0 ? ", \(failed) not" : "")") }
+        if kept > 0 { log("this iPhone's settings kept: \(kept) files of the Mac's left out") }
         return moved
     }
 

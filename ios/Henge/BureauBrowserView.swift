@@ -16,8 +16,10 @@ final class BureauBrowserView: UIView {
     private let backIcon = UIImageView(), forwardIcon = UIImageView(), navLine = UIView()
     private let field = UIView(), fieldIcon = UIImageView(), fieldLabel = UILabel(), reloadIcon = UIImageView()
     private let progressBar = UIView(), selection = UIView(), caret = UIView()
-    private let shareIcon = UIImageView(), plusIcon = UIImageView(), overviewIcon = UIImageView()
+    private let shareIcon = UIImageView(), dockIcon = UIImageView(), plusIcon = UIImageView(), overviewIcon = UIImageView()
     private let toolbarLine = UIView()
+    /// A web app's title bar: a way back when there is one, and the page's title.
+    private let appBack = UIImageView(), appTitle = UILabel()
     private let tabBar = UIView(), tabBarLine = UIView()
     private var tabViews: [TabView] = []
     private let contentHost = UIView()
@@ -61,13 +63,18 @@ final class BureauBrowserView: UIView {
         tabBar.addSubview(tabBarLine)
         addSubview(toolbarLine)
         for v in [sidebarCapsule, navCapsule, rightCapsule, field] { addSubview(v) }
+        appTitle.textAlignment = .center
+        for v in [appBack, appTitle] as [UIView] {
+            v.isHidden = browser.app == nil
+            addSubview(v)
+        }
         sidebarCapsule.addSubview(sidebarIcon)
         sidebarCapsule.addSubview(sidebarChevron)
         for v in [backIcon, forwardIcon, navLine] { navCapsule.addSubview(v) }
-        for v in [shareIcon, plusIcon, overviewIcon] { rightCapsule.addSubview(v) }
+        for v in [shareIcon, dockIcon, plusIcon, overviewIcon] { rightCapsule.addSubview(v) }
         for v in [progressBar, selection, fieldIcon, fieldLabel, caret, reloadIcon] { field.addSubview(v) }
         // Symbols at their own size, centred in their place, as a toolbar's.
-        for v in [sidebarIcon, sidebarChevron, backIcon, forwardIcon, shareIcon, plusIcon, overviewIcon, fieldIcon, reloadIcon] {
+        for v in [sidebarIcon, sidebarChevron, backIcon, forwardIcon, shareIcon, dockIcon, plusIcon, overviewIcon, fieldIcon, reloadIcon, appBack] {
             v.contentMode = .center
         }
         NotificationCenter.default.addObserver(self, selector: #selector(iconsArrived), name: BureauBrowserStore.iconsChanged, object: nil)
@@ -145,6 +152,33 @@ final class BureauBrowserView: UIView {
         let l = b.layout(b.size)
         backgroundColor = DeskPalette.window
         let tab = b.current
+        if b.app != nil { layoutAppBar(l, tab) } else { layoutToolbar(l, tab) }
+        layoutTabs(l)
+        layoutPage(l, tab)
+        layoutOverview(l)
+        layoutSide(l)
+        layoutFind(l)
+        layoutPanel(l)
+        layoutSheet(l)
+    }
+
+    /// A web app's title bar takes the page's own colour, as Safari's web apps do on a Mac.
+    private func layoutAppBar(_ l: BureauBrowser.Layout, _ tab: BureauBrowser.Tab?) {
+        for v in [sidebarCapsule, navCapsule, rightCapsule, field, toolbarLine] { v.isHidden = true }
+        let color = (tab?.webView?.themeColor ?? tab?.webView?.underPageBackgroundColor ?? DeskPalette.window).resolvedColor(with: traitCollection)
+        backgroundColor = color
+        var r: CGFloat = 0, g: CGFloat = 0, bl: CGFloat = 0, a: CGFloat = 0
+        color.getRed(&r, green: &g, blue: &bl, alpha: &a)
+        let words = 0.299 * r + 0.587 * g + 0.114 * bl > 0.55 ? UIColor(white: 0.15, alpha: 1) : UIColor(white: 0.92, alpha: 1)
+        appBack.isHidden = l.back.isEmpty
+        if !l.back.isEmpty { place(appBack, "chevron.left", in: R(l.back), size: 12.5, color: words.withAlphaComponent(0.75), weight: .semibold) }
+        appTitle.text = (tab?.title).flatMap { $0.isEmpty ? nil : $0 } ?? browser.app?.name
+        appTitle.textColor = words.withAlphaComponent(0.85)
+        appTitle.font = .systemFont(ofSize: 13 * k, weight: .semibold)
+        appTitle.frame = CGRect(x: 104 * k, y: 0, width: max(bounds.width - 208 * k, 0), height: browser.barHeight * k)
+    }
+
+    private func layoutToolbar(_ l: BureauBrowser.Layout, _ tab: BureauBrowser.Tab?) {
         // The toolbar's capsules.
         styleCapsule(sidebarCapsule, l.sidebar)
         let sb = sidebarCapsule.bounds
@@ -163,32 +197,38 @@ final class BureauBrowserView: UIView {
         let rb = rightCapsule.bounds, cell = 34 * k
         place(shareIcon, "square.and.arrow.up", in: CGRect(x: 4 * k, y: -1 * k, width: cell, height: rb.height), size: 14,
               color: ink.withAlphaComponent(tab?.url == nil ? 0.25 : 0.78), weight: .medium)
-        place(plusIcon, "plus", in: CGRect(x: 4 * k + cell, y: 0, width: cell, height: rb.height), size: 15,
+        let inDock = BureauWebApps.shared.app(for: tab?.url) != nil
+        place(dockIcon, inDock ? "dock.arrow.up.rectangle" : "dock.arrow.down.rectangle",
+              in: CGRect(x: 4 * k + cell, y: 0, width: cell, height: rb.height), size: 13,
+              color: ink.withAlphaComponent(tab?.url == nil ? 0.25 : 0.78), weight: .medium)
+        place(plusIcon, "plus", in: CGRect(x: 4 * k + 2 * cell, y: 0, width: cell, height: rb.height), size: 15,
               color: ink.withAlphaComponent(0.78), weight: .medium)
-        place(overviewIcon, "square.on.square", in: CGRect(x: 4 * k + 2 * cell, y: 0, width: cell, height: rb.height), size: 13,
+        place(overviewIcon, "square.on.square", in: CGRect(x: 4 * k + 3 * cell, y: 0, width: cell, height: rb.height), size: 13,
               color: ink.withAlphaComponent(0.78), weight: .medium)
         layoutField(l, tab)
         toolbarLine.frame = CGRect(x: 0, y: BureauBrowser.toolbarHeight * k - max(0.5, 0.5 * k), width: bounds.width, height: max(0.5, 0.5 * k))
         toolbarLine.backgroundColor = DeskPalette.titleLine
         toolbarLine.isHidden = l.tabBar != nil
-        layoutTabs(l)
-        // The page, or the Start Page.
+    }
+
+    /// The page, or the Start Page.
+    private func layoutPage(_ l: BureauBrowser.Layout, _ tab: BureauBrowser.Tab?) {
+        let b = browser
         contentHost.frame = R(l.content)
         let start = tab?.start ?? true
         for v in contentHost.subviews where v is BureauWebView && v !== tab?.webView { v.removeFromSuperview() }
         if let web = tab?.webView, !start, !b.overview {
             if web.superview !== contentHost { contentHost.addSubview(web) }
-            web.frame = contentHost.bounds
+            let h = contentHost.bounds, z = b.pageScale
+            web.transform = .identity
+            web.bounds = CGRect(x: 0, y: 0, width: (h.width / z).rounded(), height: (h.height / z).rounded())
+            web.center = CGPoint(x: h.midX, y: h.midY)
+            web.transform = z == 1 ? .identity : CGAffineTransform(scaleX: h.width / max(web.bounds.width, 1), y: h.height / max(web.bounds.height, 1))
         } else {
             tab?.webView?.removeFromSuperview()
         }
         startView.isHidden = !start || b.overview
         if start && !b.overview { layoutStart(l) }
-        layoutOverview(l)
-        layoutSide(l)
-        layoutFind(l)
-        layoutPanel(l)
-        layoutSheet(l)
     }
 
     private func layoutField(_ l: BureauBrowser.Layout, _ tab: BureauBrowser.Tab?) {
@@ -694,3 +734,4 @@ final class BureauBrowserView: UIView {
 private extension Array {
     subscript(safe i: Int) -> Element? { i >= 0 && i < count ? self[i] : nil }
 }
+

@@ -55,6 +55,13 @@ final class BureauBrowser: NSObject {
     private(set) var tabs: [Tab] = []
     private(set) var active = 0
     let isPrivate: Bool
+    /// The site this window is an app of (BureauWebApps): a title bar in place of Safari's toolbar, its links to other
+    /// sites opened in the browser, nothing kept in the browser's tabs or history.
+    let app: BureauWebApp?
+    /// Opens another site's link of a web app in the browser (the hub does).
+    var onExternal: ((URL) -> Void)?
+    /// The height of what is over the page and moves the window.
+    var barHeight: CGFloat { app == nil ? Self.toolbarHeight : BureauHub.titleHeight }
     var onChange: (() -> Void)?
     /// The view's points per desk point (the view sets it): for the pages, which are UIKit views.
     var k: CGFloat = 1
@@ -89,8 +96,10 @@ final class BureauBrowser: NSObject {
 
     var current: Tab? { tabs.indices.contains(active) ? tabs[active] : nil }
 
-    init(private: Bool = false, url: URL? = nil, restore: Bool = true) {
+    init(private: Bool = false, url: URL? = nil, restore: Bool = true, app: BureauWebApp? = nil) {
         isPrivate = `private`
+        self.app = app
+        let url = app?.url ?? url
         super.init()
         _ = Self.touchReport
         let restored = url == nil && !`private` && restore ? BureauBrowserStore.shared.session : []
@@ -119,7 +128,7 @@ final class BureauBrowser: NSObject {
 
     struct Layout {
         var sidebar = CGRect.zero, back = CGRect.zero, forward = CGRect.zero, field = CGRect.zero, reload = CGRect.zero
-        var share = CGRect.zero, plus = CGRect.zero, overview = CGRect.zero
+        var share = CGRect.zero, dock = CGRect.zero, plus = CGRect.zero, overview = CGRect.zero
         var leftGroup = CGRect.zero, rightGroup = CGRect.zero
         var tabBar: CGRect?
         var tabs: [CGRect] = []
@@ -153,21 +162,27 @@ final class BureauBrowser: NSObject {
 
     func layout(_ size: CGSize) -> Layout {
         var l = Layout()
-        let t = Self.toolbarHeight, h: CGFloat = 30, y = ((t - h) / 2).rounded()
-        l.sidebar = CGRect(x: 84, y: y, width: 46, height: h)
-        l.back = CGRect(x: l.sidebar.maxX + 8, y: y, width: 34, height: h)
-        l.forward = CGRect(x: l.back.maxX, y: y, width: 34, height: h)
-        l.leftGroup = l.back.union(l.forward)
-        let right = CGRect(x: size.width - 12 - 3 * 34 - 8, y: y, width: 3 * 34 + 8, height: h)
-        l.rightGroup = right
-        l.share = CGRect(x: right.minX + 4, y: y, width: 34, height: h)
-        l.plus = CGRect(x: l.share.maxX, y: y, width: 34, height: h)
-        l.overview = CGRect(x: l.plus.maxX, y: y, width: 34, height: h)
-        let minX = l.forward.maxX + 12, maxX = right.minX - 12
-        let w = min(max(maxX - minX, 120), max(320, (size.width * 0.46).rounded()))
-        let x = min(max(((size.width - w) / 2).rounded(), minX), maxX - w)
-        l.field = CGRect(x: x, y: y, width: w, height: h)
-        l.reload = CGRect(x: l.field.maxX - 28, y: y, width: 28, height: h)
+        let t = barHeight, h: CGFloat = 30, y = ((t - h) / 2).rounded()
+        if app != nil {
+            // An app's title bar: only a way back, when the page has one.
+            if current?.webView?.canGoBack == true { l.back = CGRect(x: 72, y: 2, width: 26, height: t - 4) }
+        } else {
+            l.sidebar = CGRect(x: 84, y: y, width: 46, height: h)
+            l.back = CGRect(x: l.sidebar.maxX + 8, y: y, width: 34, height: h)
+            l.forward = CGRect(x: l.back.maxX, y: y, width: 34, height: h)
+            l.leftGroup = l.back.union(l.forward)
+            let right = CGRect(x: size.width - 12 - 4 * 34 - 8, y: y, width: 4 * 34 + 8, height: h)
+            l.rightGroup = right
+            l.share = CGRect(x: right.minX + 4, y: y, width: 34, height: h)
+            l.dock = CGRect(x: l.share.maxX, y: y, width: 34, height: h)
+            l.plus = CGRect(x: l.dock.maxX, y: y, width: 34, height: h)
+            l.overview = CGRect(x: l.plus.maxX, y: y, width: 34, height: h)
+            let minX = l.forward.maxX + 12, maxX = right.minX - 12
+            let w = min(max(maxX - minX, 120), max(320, (size.width * 0.46).rounded()))
+            let x = min(max(((size.width - w) / 2).rounded(), minX), maxX - w)
+            l.field = CGRect(x: x, y: y, width: w, height: h)
+            l.reload = CGRect(x: l.field.maxX - 28, y: y, width: 28, height: h)
+        }
         var top = t
         let left: CGFloat = sidebarShown ? Self.sidebarWidth : 0
         if sidebarShown {
@@ -271,7 +286,8 @@ final class BureauBrowser: NSObject {
     /// moved from.
     func isControl(at p: CGPoint) -> Bool {
         let l = layout(size)
-        if p.y >= Self.toolbarHeight { return true }
+        if p.y >= barHeight { return true }
+        if app != nil { return l.back.contains(p) }
         for r in [l.sidebar, l.leftGroup, l.field, l.rightGroup] where r.insetBy(dx: -3, dy: -3).contains(p) { return true }
         if let panel = l.panel, panel.contains(p) { return true }
         return false
@@ -288,7 +304,7 @@ final class BureauBrowser: NSObject {
     /// A point of the window in the page's view (its points).
     private func pagePoint(_ p: CGPoint) -> CGPoint {
         let c = layout(size).content
-        return CGPoint(x: (p.x - c.minX) * k, y: (p.y - c.minY) * k)
+        return CGPoint(x: (p.x - c.minX) * k / pageScale, y: (p.y - c.minY) * k / pageScale)
     }
 
     // MARK: the pointer
@@ -341,7 +357,7 @@ final class BureauBrowser: NSObject {
             }
             return
         }
-        if overview, p.y >= Self.toolbarHeight {
+        if overview, p.y >= barHeight {
             if let i = l.thumbCloses.firstIndex(where: { $0.contains(p) }) { closeTab(i); return }
             if let i = l.thumbs.firstIndex(where: { $0.insetBy(dx: 0, dy: -4).union($0.offsetBy(dx: 0, dy: 26)).contains(p) }) {
                 select(i)
@@ -359,6 +375,7 @@ final class BureauBrowser: NSObject {
         if l.back.contains(p) { current?.webView?.goBack(); return }
         if l.forward.contains(p) { current?.webView?.goForward(); return }
         if l.share.contains(p) { share(); return }
+        if l.dock.contains(p) { toggleDock(); return }
         if l.plus.contains(p) { newTab(); return }
         if l.overview.contains(p) { setOverview(!overview); return }
         if let close = l.close, close.insetBy(dx: -2, dy: -2).contains(p) { closeTab(active); return }
@@ -412,8 +429,8 @@ final class BureauBrowser: NSObject {
             let s = web.scrollView
             let maxY = max(s.contentSize.height - s.bounds.height + s.adjustedContentInset.bottom, -s.adjustedContentInset.top)
             let maxX = max(s.contentSize.width - s.bounds.width, 0)
-            let y = min(max(s.contentOffset.y - dy * k, -s.adjustedContentInset.top), maxY)
-            let x = min(max(s.contentOffset.x - dx * k, 0), maxX)
+            let y = min(max(s.contentOffset.y - dy * k / pageScale, -s.adjustedContentInset.top), maxY)
+            let x = min(max(s.contentOffset.x - dx * k / pageScale, 0), maxX)
             s.setContentOffset(CGPoint(x: x, y: y), animated: false)
             return
         }
@@ -423,7 +440,7 @@ final class BureauBrowser: NSObject {
             scrollTouch = HengeTouch.touchAt(scrollAt, in: web)
         }
         if let t = scrollTouch, dx != 0 || dy != 0 {
-            scrollAt = CGPoint(x: scrollAt.x + dx * k, y: scrollAt.y + dy * k)
+            scrollAt = CGPoint(x: scrollAt.x + dx * k / pageScale, y: scrollAt.y + dy * k / pageScale)
             scrollMoved += hypot(dx, dy)
             t.move(to: scrollAt)
         }
@@ -458,6 +475,8 @@ final class BureauBrowser: NSObject {
     /// Safari's shortcuts.
     func shortcut(code: UInt16, flags: UInt) -> Bool {
         let shifted = flags & Self.shift != 0
+        // A web app has no address, tabs, sidebar or Favorites of its own.
+        if app != nil, [37, 45, 42, 17, 2, 18, 19, 20, 21, 23, 22, 26, 28, 25].contains(Int(code)) { return false }
         switch code {
         case 37:                                                 // ⌘L the address, ⇧⌘L the sidebar
             if shifted { toggleSidebar() } else { beginEditing() }
@@ -527,7 +546,7 @@ final class BureauBrowser: NSObject {
         if let input = web.textInput {
             switch code {
             case 51: input.deleteBackward()
-            case 36, 76: input.insertText("\n")
+            case 36, 76: returnKey(web, input, shift: flags & Self.shift != 0)
             default:
                 if flags & (Self.command | Self.control) == 0, !chars.isEmpty,
                    chars.unicodeScalars.allSatisfy({ $0.value >= 32 && $0.value != 127 }) {
@@ -565,6 +584,19 @@ final class BureauBrowser: NSObject {
             return
         }
         web.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    /// Return in a field of the page: the page hears the key first (a chat sends its message with it, which the text
+    /// alone doesn't tell it), and it goes into the field if the page leaves it to it.
+    private func returnKey(_ web: BureauWebView, _ input: UIKeyInput, shift: Bool) {
+        let js = """
+        (function(s){var a=document.activeElement;while(a&&a.shadowRoot&&a.shadowRoot.activeElement)a=a.shadowRoot.activeElement;if(!a)return true;
+        var o={key:'Enter',code:'Enter',keyCode:13,which:13,shiftKey:s,bubbles:true,cancelable:true,composed:true};
+        var go=a.dispatchEvent(new KeyboardEvent('keydown',o));a.dispatchEvent(new KeyboardEvent('keyup',o));return go;})(\(shift))
+        """
+        web.evaluateJavaScript(js) { go, _ in
+            MainActor.assumeIsolated { if go as? Bool ?? true { input.insertText("\n") } }
+        }
     }
 
     private func dialogKey(code: UInt16, chars: String, flags: UInt) -> Bool {
@@ -719,11 +751,18 @@ final class BureauBrowser: NSObject {
         if web.isLoading { web.stopLoading() } else { web.reload() }
     }
 
-    private func zoom(by f: CGFloat) { zoom(to: (current?.webView?.pageZoom ?? 1) * f) }
+    /// ⌘+ and ⌘-.
+    private(set) var zoom: CGFloat = 1
+    /// How large the page's view is drawn: laid out in a larger view and scaled down where the desk itself is (the
+    /// folded phone draws it at half), so a site has the width it has on a Mac. Never under 70 %, where text can't be
+    /// read. WebKit's own pageZoom keeps the narrow layout on iOS: the page filled 70 % of its window (25/12/2026).
+    var pageScale: CGFloat { min(max(k, 0.7), 1) * zoom }
+
+    private func zoom(by f: CGFloat) { zoom(to: zoom * f) }
     private func zoom(to z: CGFloat) {
-        guard let web = current?.webView else { return }
-        web.pageZoom = min(max(z, 0.5), 3)
-        Self.log("page zoom \(Int(web.pageZoom * 100)) %")
+        zoom = min(max(z, 0.5), 3)
+        Self.log("page zoom \(Int(zoom * 100)) %")
+        onChange?()
     }
 
     private func toggleFavorite() {
@@ -738,6 +777,28 @@ final class BureauBrowser: NSObject {
         NotificationCenter.default.post(name: BureauHub.phoneAction, object: "share", userInfo: ["url": url])
     }
 
+    /// The site as an app in the Dock, or taken off it when it is there: Safari's "Add to Dock".
+    private func toggleDock() {
+        guard let t = current, let url = t.url, let web = t.webView, !t.start else { return }
+        if let known = BureauWebApps.shared.app(for: url) {
+            BureauWebApps.shared.remove(known)
+            onChange?()
+            return
+        }
+        // The name the site gives its app, else its own, else the page's title.
+        let js = """
+        (function(){function m(q){var e=document.querySelector(q);return e&&e.content||'';}
+        return m('meta[name="apple-mobile-web-app-title"]')||m('meta[name="application-name"]')||m('meta[property="og:site_name"]')||'';})()
+        """
+        web.evaluateJavaScript(js) { [weak self] name, _ in
+            MainActor.assumeIsolated {
+                let given = (name as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                BureauWebApps.shared.add(url, name: String((given.isEmpty ? t.title : given).prefix(40)))
+                self?.onChange?()
+            }
+        }
+    }
+
     // MARK: pages
 
     private lazy var configuration: WKWebViewConfiguration = {
@@ -749,6 +810,14 @@ final class BureauBrowser: NSObject {
         c.mediaTypesRequiringUserActionForPlayback = []
         c.preferences.isElementFullscreenEnabled = true
         c.preferences.javaScriptCanOpenWindowsAutomatically = false
+        // WebKit names itself as Safari does, which it is the engine of: without it sites take it for an unknown browser.
+        let v = UIDevice.current.systemVersion.split(separator: ".").prefix(2).joined(separator: ".")
+        c.applicationNameForUserAgent = "Version/\(v) Safari/605.1.15"
+        if let app {
+            c.preferences.javaScriptCanOpenWindowsAutomatically = true // a sign-in's window
+            c.userContentController.addUserScript(WKUserScript(source: BureauWebApps.script, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+            c.userContentController.add(BureauWebApps.Messages(app), name: "zerethApp")
+        }
         return c
     }()
 
@@ -782,6 +851,8 @@ final class BureauBrowser: NSObject {
             web.observe(\.isLoading, options: .new) { [weak self, weak t] w, _ in
                 MainActor.assumeIsolated { t?.loading = w.isLoading; self?.onChange?() }
             },
+            web.observe(\.themeColor, options: .new) { [weak self] _, _ in MainActor.assumeIsolated { self?.onChange?() } },
+            web.observe(\.underPageBackgroundColor, options: .new) { [weak self] _, _ in MainActor.assumeIsolated { self?.onChange?() } },
             web.observe(\.canGoBack, options: .new) { [weak self] _, _ in MainActor.assumeIsolated { self?.onChange?() } },
             web.observe(\.canGoForward, options: .new) { [weak self] _, _ in MainActor.assumeIsolated { self?.onChange?() } },
         ]
@@ -797,7 +868,7 @@ final class BureauBrowser: NSObject {
     private func tab(of web: WKWebView) -> Tab? { tabs.first { $0.webView === web } }
 
     private func saveSession() {
-        guard !isPrivate else { return }
+        guard !isPrivate, app == nil else { return }
         BureauBrowserStore.shared.saveSession(tabs.compactMap { $0.url }, active: active)
     }
 
@@ -931,6 +1002,12 @@ extension BureauBrowser: WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate 
             decisionHandler(.cancel)
             return
         }
+        if let app, action.navigationType == .linkActivated, action.targetFrame?.isMainFrame == true, !app.owns(action.request.url),
+           let url = action.request.url {
+            onExternal?(url)
+            decisionHandler(.cancel)
+            return
+        }
         decisionHandler(action.shouldPerformDownload ? .download : .allow)
     }
 
@@ -951,7 +1028,7 @@ extension BureauBrowser: WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate 
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard let t = tab(of: webView), let url = webView.url else { return }
-        if !isPrivate { BureauBrowserStore.shared.visit(url, title: webView.title ?? "") }
+        if !isPrivate, app == nil { BureauBrowserStore.shared.visit(url, title: webView.title ?? "") }
         BureauBrowserStore.shared.fetchIcon(for: url, from: webView) { [weak self] in self?.onChange?() }
         t.loading = false
         onChange?()
@@ -977,6 +1054,11 @@ extension BureauBrowser: WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate 
 
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                  for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        // A web app's link to another site goes to the browser; a window its page opens (a sign-in) stays with it.
+        if let app, let url = action.request.url, action.navigationType == .linkActivated, !app.owns(url) {
+            onExternal?(url)
+            return nil
+        }
         // A link for a new window (target=_blank, window.open): a new tab, as Safari opens them.
         let t = Tab()
         let web = makeWebView(configuration)
@@ -1006,6 +1088,13 @@ extension BureauBrowser: WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate 
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
                  initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor @Sendable (String?) -> Void) {
         show(.prompt, prompt, frame, text: defaultText ?? "") { ok, text in completionHandler(ok ? text : nil) }
+    }
+
+    /// The microphone or the camera, for a call: iOS asks, once per site and per launch.
+    func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo,
+                 type: WKMediaCaptureType, decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) {
+        Self.log("\(origin.host) asks for \(type == .camera ? "the camera" : type == .microphone ? "the microphone" : "the camera and microphone")")
+        decisionHandler(.prompt)
     }
 
     private func show(_ kind: Dialog.Kind, _ message: String, _ frame: WKFrameInfo, text: String, done: @escaping (Bool, String?) -> Void) {
