@@ -311,8 +311,8 @@ final class BureauRemote {
             case .store:
                 a["kind"] = "store"
                 a["windows"] = [["frame": box(e.frame), "title bar": box(e.titleBar)]]
-            case .photos:
-                a["kind"] = "photos"
+            case .photos, .calendar:
+                a["kind"] = "\(e.kind)"
                 a["windows"] = [["frame": box(e.frame), "title bar": box(e.titleBar)]]
             case .browser:
                 a["kind"] = "browser"

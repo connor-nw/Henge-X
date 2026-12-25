@@ -65,6 +65,10 @@
 	<string>Zereth can use the volume buttons as the trackpad's mouse buttons, which needs the camera active (no video is recorded, saved or shown), and sites you allow can use the camera for calls.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Sites and apps you allow on the desk can use the microphone for calls and dictation.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>The desk’s Calendar shows your events and adds the ones you write there.</string>
+	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>The desk’s Calendar shows your reminders, ticks them and adds the ones you write there.</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>Zereth asks for Face ID before it fills a password in a page.</string>
 	<key>NSPhotoLibraryUsageDescription</key>

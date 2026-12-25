@@ -46,6 +46,7 @@ final class BureauWebApps: NSObject, UNUserNotificationCenterDelegate {
         // The apps a version of Zereth brings come once: taken off the Dock, they stay off.
         let had = UserDefaults.standard.integer(forKey: Self.broughtKey)
         if had < Self.brought.count - 1 {
+            apps.removeAll { $0.id == "icloud.com/calendar" } // the desk has its own since (BureauCalendar)
             for n in max(had, 0)..<(Self.brought.count - 1) {
                 apps += Self.known(n + 1).filter { new in !apps.contains { $0.id == new.id } }
             }
@@ -59,8 +60,9 @@ final class BureauWebApps: NSObject, UNUserNotificationCenterDelegate {
         [("claude.ai", "Claude", "https://claude.ai/new"), ("discord.com", "Discord", "https://discord.com/app")],
         // Apple's own apps have no part iOS gives another app, but their sites.
         [("icloud.com/mail", "Mail", "https://www.icloud.com/mail/"), ("mail.google.com", "Gmail", "https://mail.google.com/mail/"),
-         ("icloud.com/calendar", "Calendar", "https://www.icloud.com/calendar/"), ("icloud.com/notes", "Notes", "https://www.icloud.com/notes/"),
+         ("icloud.com/notes", "Notes", "https://www.icloud.com/notes/"),
          ("tv.apple.com", "Apple TV", "https://tv.apple.com/")],
+        [],
     ]
     private static func known(_ n: Int) -> [BureauWebApp] {
         brought[n].compactMap { id, name, u in URL(string: u).map { BureauWebApp(id: id, name: name, url: $0) } }

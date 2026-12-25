@@ -24,7 +24,7 @@ import UniformTypeIdentifiers
 /// over the desk, clear, at the same place, so a finger in touch mode lands where it points.
 @MainActor
 final class BureauEntry {
-    enum Kind { case mac, wow, files, settings, browser, store, photos }
+    enum Kind { case mac, wow, files, settings, browser, store, photos, calendar }
     let kind: Kind
     /// What the Dock knows it by: an app's path, "wow" or "files".
     let key: String
@@ -63,12 +63,13 @@ final class BureauEntry {
         case .browser: return browser?.barHeight ?? BureauBrowser.toolbarHeight
         case .store: return BureauStore.toolbarHeight
         case .photos: return BureauPhotos.toolbarHeight
+        case .calendar: return BureauCalendar.toolbarHeight
         default: return BureauHub.titleHeight
         }
     }
 
     /// Files and Settings draw their toolbars themselves (a Mac's unified toolbar): their content is the whole window.
-    var unified: Bool { kind == .files || kind == .settings || kind == .browser || kind == .store || kind == .photos }
+    var unified: Bool { kind == .files || kind == .settings || kind == .browser || kind == .store || kind == .photos || kind == .calendar }
 
     /// The name shown (the menu bar, the window list), in the desk's language.
     var displayName: String {
@@ -78,6 +79,7 @@ final class BureauEntry {
         case .browser: return browser?.app.map { DeskText.t($0.name) } ?? BureauBrowser.appName
         case .store: return DeskText.t("Store")
         case .photos: return DeskText.t("Photos")
+        case .calendar: return DeskText.t("Calendar")
         default: return name
         }
     }
@@ -144,6 +146,7 @@ final class BureauHub {
     let settings = BureauSettings()
     let store = BureauStore()
     let photos = BureauPhotos()
+    let calendar = BureauCalendar()
     private(set) var running = false
     /// A press's app, which gets the drag and the release wherever the pointer goes.
     private var captured: BureauEntry?
@@ -453,6 +456,7 @@ final class BureauHub {
         settings.onChange = { [weak self] in self?.view?.settingsChanged() }
         store.onChange = { [weak self] in self?.view?.storeChanged() }
         photos.onChange = { [weak self] in self?.view?.photosChanged() }
+        calendar.onChange = { [weak self] in self?.view?.calendarChanged() }
         Self.log("desktop up: \(dock.count) items in the Dock (\(dock.map(\.name).joined(separator: ", ")))")
         view?.rebuild()
         BureauRemote.shared.start()
@@ -488,6 +492,7 @@ final class BureauHub {
         var items = [BureauDockItem(key: "files", name: "Files", app: nil),
                      BureauDockItem(key: "browser", name: BureauBrowser.appName, app: nil)]
         items.append(BureauDockItem(key: "photos", name: "Photos", app: nil))
+        items.append(BureauDockItem(key: "calendar", name: "Calendar", app: nil))
         for app in BureauWebApps.shared.apps { items.append(BureauDockItem(key: app.key, name: app.name, app: nil)) }
         for app in MacAppsStore.shared.apps where app.url.pathExtension.lowercased() == "app" {
             items.append(BureauDockItem(key: app.url.path, name: app.name, app: app))
@@ -898,6 +903,8 @@ final class BureauHub {
             store.scroll(by: -CGFloat(dy), visible: e.content.height - BureauStore.toolbarHeight)
         case .photos:
             photos.scroll(by: -CGFloat(dy))
+        case .calendar:
+            calendar.scroll(at: CGPoint(x: p.x - e.frame.minX, y: e.frame.maxY - p.y), by: -CGFloat(dy))
         case .files:
             // The content follows the fingers: moving it down shows the rows above.
             wheel += CGFloat(dy)
@@ -923,6 +930,10 @@ final class BureauHub {
         }
         if let e = focused, e.kind == .photos, !e.minimized {
             photos.key(down, code: code)
+            return
+        }
+        if let e = focused, e.kind == .calendar, !e.minimized {
+            calendar.key(down, code: code, chars: chars)
             return
         }
         if let e = focused, e.kind == .browser, !e.minimized {
@@ -960,6 +971,9 @@ final class BureauHub {
         case .photos:
             let c = e.content
             photos.mouse(type, at: CGPoint(x: p.x - c.minX, y: c.maxY - p.y), double: clicks >= 2)
+        case .calendar:
+            let c = e.content
+            calendar.mouse(type, at: CGPoint(x: p.x - c.minX, y: c.maxY - p.y), double: clicks >= 2)
         case .browser:
             e.browser?.mouse(type, at: CGPoint(x: p.x - e.frame.minX, y: e.frame.maxY - p.y))
         }
@@ -1003,7 +1017,7 @@ final class BureauHub {
     func hit(at p: CGPoint) -> Hit? {
         for e in entries.reversed() where !e.minimized {
             switch e.kind {
-            case .wow, .files, .settings, .browser, .store, .photos:
+            case .wow, .files, .settings, .browser, .store, .photos, .calendar:
                 let back = e.kind == .files ? e.backButton : nil
                 if e.isFull {
                     if revealed === e, e.titleBar.contains(p) {
@@ -1027,6 +1041,9 @@ final class BureauHub {
                 }
                 // Photos' buttons in its toolbar too.
                 if e.kind == .photos, e.titleBar.contains(p), photos.isControl(at: CGPoint(x: p.x - e.frame.minX, y: e.frame.maxY - p.y)) {
+                    return Hit(entry: e, index: nil, part: .content)
+                }
+                if e.kind == .calendar, e.titleBar.contains(p), calendar.isControl(at: CGPoint(x: p.x - e.frame.minX, y: e.frame.maxY - p.y)) {
                     return Hit(entry: e, index: nil, part: .content)
                 }
                 if e.titleBar.contains(p) { return Hit(entry: e, index: nil, part: barPart(e.titleBar, p, spacing: 20, back: back)) }
@@ -1093,7 +1110,7 @@ final class BureauHub {
             abs(a.minX - b.minX) < 3 && abs(a.minY - b.minY) < 3 && abs(a.width - b.width) < 3 && abs(a.height - b.height) < 3
         }
         switch e.kind {
-        case .wow, .files, .settings, .browser, .store, .photos:
+        case .wow, .files, .settings, .browser, .store, .photos, .calendar:
             let zoomed = CGRect(x: 0, y: Self.dockReserve, width: size.width, height: size.height - Self.menuHeight - Self.dockReserve)
             if let saved = e.zoomSaved, near(e.frame, zoomed) {
                 e.frame = saved
@@ -1142,7 +1159,7 @@ final class BureauHub {
 
     func toggleFullScreen(_ e: BureauEntry, index: Int?) {
         switch e.kind {
-        case .wow, .files, .settings, .browser, .store, .photos:
+        case .wow, .files, .settings, .browser, .store, .photos, .calendar:
             if let saved = e.savedFrame {
                 e.frame = saved
                 e.savedFrame = nil
@@ -1228,6 +1245,7 @@ final class BureauHub {
         e.process?.stop()
         e.browser?.closeAll()
         if e.kind == .photos { photos.stop() }
+        if e.kind == .calendar { calendar.stop() }
         remove(e)
     }
 
@@ -1284,6 +1302,9 @@ final class BureauHub {
         case "photos":
             showPhotos()
             view?.bounceOnce(item.key)
+        case "calendar":
+            showCalendar()
+            view?.bounceOnce(item.key)
         case "browser":
             showBrowser()
             view?.bounceOnce(item.key)
@@ -1327,6 +1348,15 @@ final class BureauHub {
         let w: CGFloat = min(820, size.width - 40), h: CGFloat = min(540, size.height - Self.menuHeight - Self.dockReserve - 16)
         e.frame = CGRect(x: ((size.width - w) / 2).rounded(), y: (size.height - Self.menuHeight - 8 - h).rounded(), width: w, height: h)
         add(e)
+    }
+
+    /// The iPhone's calendars and reminders (BureauCalendar).
+    private func showCalendar() {
+        let e = BureauEntry(.calendar, key: "calendar", name: "Calendar")
+        let w: CGFloat = min(1020, size.width - 50), h: CGFloat = min(680, size.height - Self.menuHeight - Self.dockReserve - 16)
+        e.frame = CGRect(x: ((size.width - w) / 2).rounded(), y: (size.height - Self.menuHeight - 8 - h).rounded(), width: w, height: h)
+        add(e)
+        calendar.start()
     }
 
     /// The iPhone's photo library (BureauPhotos).
@@ -2021,6 +2051,7 @@ final class BureauUIView: UIView {
         case .settings: v = BureauWindowView(title: "", content: BureauSettingsView(), back: false, unified: true)
         case .store: v = BureauWindowView(title: "", content: BureauStoreView(), back: false, unified: true)
         case .photos: v = BureauWindowView(title: "", content: BureauPhotosView(), back: false, unified: true)
+        case .calendar: v = BureauWindowView(title: "", content: BureauCalendarView(), back: false, unified: true)
         case .browser:
             let w = BureauWindowView(title: "", content: BureauBrowserView(browser: e.browser ?? BureauBrowser()), back: false, unified: true)
             if e.browser?.app != nil { w.barHeight = BureauHub.titleHeight }
@@ -2150,6 +2181,8 @@ final class BureauUIView: UIView {
             storeChanged()
         case .photos:
             photosChanged()
+        case .calendar:
+            calendarChanged()
         case .browser:
             browserChanged(e)
         }
@@ -2159,6 +2192,11 @@ final class BureauUIView: UIView {
     func storeChanged() {
         guard let e = hub.entries.first(where: { $0.kind == .store }), let w = e.view as? BureauWindowView else { return }
         (w.content as? BureauStoreView)?.refresh()
+    }
+
+    func calendarChanged() {
+        guard let e = hub.entries.first(where: { $0.kind == .calendar }), let w = e.view as? BureauWindowView else { return }
+        (w.content as? BureauCalendarView)?.refresh()
     }
 
     func photosChanged() {
@@ -2280,7 +2318,7 @@ final class BureauUIView: UIView {
             put(canvas.bounds)
             (v as? BureauHostView)?.place(desk: hub.size, k: k)
             updateTitleBars(e)
-        case .wow, .files, .settings, .browser, .store, .photos:
+        case .wow, .files, .settings, .browser, .store, .photos, .calendar:
             if let bv = (v as? BureauWindowView)?.content as? BureauBrowserView { bv.k = k }
             put(rect(e.frame))
             (v as? BureauWindowView)?.place(k: k, full: e.isFull, showBar: hub.revealed === e)
@@ -2628,6 +2666,7 @@ final class BureauUIView: UIView {
         case "browser": image = DeskIcons.own("safari") ?? DeskIcons.browser
         case "settings": image = DeskIcons.own("settings") ?? DeskIcons.settings
         case "store": image = DeskIcons.store
+        case "calendar": image = DeskIcons.own("web-icloud.com-calendar") ?? Self.symbolIcon("calendar", background: UIColor(red: 0.93, green: 0.27, blue: 0.23, alpha: 1))
         case "photos": image = DeskIcons.own("photos") ?? Self.symbolIcon("photo.on.rectangle.angled", background: UIColor(red: 0.95, green: 0.45, blue: 0.2, alpha: 1))
         case "wow": image = Self.gameIcon()
         case let key where key.hasPrefix("web:"):
