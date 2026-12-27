@@ -1056,7 +1056,12 @@ final class BureauHub {
     }
 
     /// A download finished: the Downloads stack jumps once, as a Mac's Dock shows it.
-    func downloadFinished() { view?.bounceOnce("downloads") }
+    func downloadFinished() {
+        view?.bounceOnce("downloads")
+        StoreClient.shared.downloadsChanged()
+    }
+
+    var storeShown: Bool { entries.contains { $0.kind == .store } }
 
     func scroll(_ x: Double, _ y: Double, _ dx: Double, _ dy: Double, _ phase: Int32) {
         let p = CGPoint(x: x, y: y)

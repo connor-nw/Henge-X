@@ -27,6 +27,8 @@ final class StoreClient {
         let archiveSize: Int64
         let icon: String?
         var isGame: Bool { kind == "game" }
+        /// The game's add-ons, all together (WoWAddons).
+        var isAddons: Bool { kind == "addons" }
     }
 
     enum Source {
@@ -41,7 +43,18 @@ final class StoreClient {
     }
 
     private(set) var source: Source = .noFolder
+    /// The catalogue's apps, the game as Blizzard has it when it is on this iPhone (merge).
     private(set) var items: [Item] = []
+    private var catalogue: [Item] = []
+    var folderCount: Int { catalogue.count }
+    /// The game's build at Blizzard, when it was last asked for, and an update of it under way.
+    private var blizzard: BlizzardGame.Live?
+    private var blizzardAsked = Date.distantPast
+    private var gameTask: Task<Void, Never>?
+    /// The game's add-ons and their updates, when they were last asked for, and their update under way.
+    private(set) var addons: WoWAddons.State?
+    private var addonsAsked = Date.distantPast
+    private var addonsTask: Task<Void, Never>?
     private(set) var icons: [String: UIImage] = [:]
     /// Copies under way: what they are doing, the bytes unpacked so far and the whole.
     private(set) var copying: [String: (phase: Phase, done: Int64, total: Int64)] = [:]
@@ -91,7 +104,8 @@ final class StoreClient {
         }
         if let old = folder, old != url { old.stopAccessingSecurityScopedResource() }
         folder = url
-        items = []
+        catalogue = []
+        merge()
         icons = [:]
         failed = []
         refresh()
@@ -121,6 +135,8 @@ final class StoreClient {
 
     /// The catalogue, read where it lives (iOS brings down a newer one first).
     func refresh() {
+        askBlizzard()
+        askAddons()
         guard !reading else { return }
         guard let folder = resolve() else {
             source = .noFolder
@@ -155,13 +171,14 @@ final class StoreClient {
 
     /// While the Store is open, the catalogue is read again every 30 seconds (the desk asks each second).
     func refreshIfStale() {
+        if Date().timeIntervalSince(blizzardAsked) > 600 { askBlizzard() }
         guard folder != nil, copying.isEmpty, Date().timeIntervalSince(lastRead) > 30 else { return }
         refresh()
     }
 
     private func use(_ c: [String: Any], folder: String) {
         let by = c["by"] as? String ?? "?"
-        items = (c["apps"] as? [[String: Any]] ?? []).compactMap { a in
+        catalogue = (c["apps"] as? [[String: Any]] ?? []).compactMap { a in
             guard let id = a["id"] as? String, Self.safeName(id), let name = a["name"] as? String,
                   let archive = a["archive"] as? String, Self.safePath(archive) else { return nil }
             let icon = (a["icon"] as? String).flatMap { Self.safePath($0) ? $0 : nil }
@@ -170,9 +187,84 @@ final class StoreClient {
                         archiveSize: (a["archiveSize"] as? NSNumber)?.int64Value ?? 0, icon: icon)
         }
         source = .found(folder: folder)
-        log("catalogue of \(folder) (published by \(by), \(c["updated"] as? String ?? "?")): \(items.map(\.name).joined(separator: ", "))")
+        merge()
+        log("catalogue of \(folder) (published by \(by), \(c["updated"] as? String ?? "?")): \(catalogue.map(\.name).joined(separator: ", "))")
         changed()
         for item in items where icons[item.id] == nil { fetchIcon(item) }
+    }
+
+    /// The game's build at Blizzard, asked for at most every ten minutes, when the game is on this iPhone.
+    private func askBlizzard() {
+        guard WoWFiles.installed, Date().timeIntervalSince(blizzardAsked) > 600, gameTask == nil else { return merge() }
+        blizzardAsked = Date()
+        Task {
+            guard let here = await Task.detached(operation: { BlizzardGame.here() }).value else { return }
+            do {
+                blizzard = try await BlizzardGame.live(region: here.region)
+                log("World of Warcraft at Blizzard: \(blizzard?.version ?? "?"), here \(here.version)")
+            } catch { log("Blizzard's version of the game can't be told: \(error.localizedDescription)") }
+            merge()
+            changed()
+        }
+    }
+
+    /// The add-ons' latest versions, asked for at most every three hours (GitHub answers 60 questions an hour).
+    private func askAddons() {
+        guard WoWFiles.installed, Date().timeIntervalSince(addonsAsked) > 3 * 3600, addonsTask == nil else { return }
+        addonsAsked = Date()
+        addonsTask = Task {
+            addons = await Task.detached(operation: { await WoWAddons.check() }).value
+            addonsTask = nil
+            merge()
+            changed()
+        }
+    }
+
+    /// A download of the desk's browser finished: it can be an add-on's .zip.
+    func downloadsChanged() {
+        guard addonsTask == nil else { return }
+        addonsAsked = .distantPast
+        if BureauHub.shared.storeShown { askAddons() }
+    }
+
+    /// All the add-ons that have a newer version, one after another; one that fails leaves the others.
+    private func getAddons(_ item: Item) {
+        guard copying[item.id] == nil, addonsTask == nil, let list = addons?.updates, !list.isEmpty else { return }
+        failed.remove(item.id)
+        copying[item.id] = (.downloading, 0, 1)
+        tick()
+        changed()
+        addonsTask = Task {
+            var wrong = 0
+            for u in list where !Task.isCancelled {
+                do { try await Task.detached(operation: { try await WoWAddons.install(u) }).value } catch {
+                    wrong += 1
+                    log("\(u.title): stopped: \(error.localizedDescription)")
+                }
+            }
+            addons = await Task.detached(operation: { await WoWAddons.check() }).value
+            if wrong > 0 { failed.insert(item.id) }
+            addonsTask = nil
+            copying[item.id] = nil
+            merge()
+            changed()
+        }
+    }
+
+    /// The game on this iPhone is updated from Blizzard, whatever the folder has (and without a folder).
+    private func merge() {
+        var list = catalogue
+        if let b = blizzard, WoWFiles.installed {
+            let old = list.firstIndex(where: \.isGame)
+            let game = Item(id: old.map { list[$0].id } ?? "wow", kind: "game", name: old.map { list[$0].name } ?? "World of Warcraft", version: b.version,
+                            size: old.map { list[$0].size } ?? 0, archive: "", archiveSize: 0, icon: old.flatMap { list[$0].icon })
+            if let old { list[old] = game } else { list.append(game) }
+        }
+        if addons != nil, WoWFiles.installed {
+            list.append(Item(id: "wow-addons", kind: "addons", name: DeskText.t("World of Warcraft Add-ons"), version: "", size: 0, archive: "", archiveSize: 0, icon: nil))
+        }
+        items = list
+        for item in items where (item.isGame || item.isAddons) && icons[item.id] == nil { icons[item.id] = BureauUIView.gameIcon() }
     }
 
     private static func safeName(_ s: String) -> Bool {
@@ -220,12 +312,15 @@ final class StoreClient {
 
     /// An app brought in under the same name, or the game.
     func installed(_ item: Item) -> Bool {
-        item.isGame ? WoWFiles.installed : FileManager.default.fileExists(atPath: MacAppsStore.folder.appendingPathComponent(item.id).path)
+        item.isGame || item.isAddons ? WoWFiles.installed : FileManager.default.fileExists(atPath: MacAppsStore.folder.appendingPathComponent(item.id).path)
     }
 
     /// The folder has another version than the iPhone (an app's CFBundleShortVersionString, the game's build).
     func outdated(_ item: Item) -> Bool {
+        if item.isAddons { return addons?.updates.isEmpty == false }
         guard let here = installedVersion(item), !item.version.isEmpty else { return false }
+        // The folder's copy of the game can be older than what Blizzard brought here.
+        if item.isGame, let a = here.split(separator: ".").last.flatMap({ Int($0) }), let b = item.version.split(separator: ".").last.flatMap({ Int($0) }), a >= b { return false }
         if here != item.version, !told.contains(item.id) {
             told.insert(item.id)
             log("\(item.name): \(here) on the iPhone, \(item.version) in the Store")
@@ -235,6 +330,7 @@ final class StoreClient {
 
     /// The version of what is installed: an app's CFBundleShortVersionString, the game's active build.
     func installedVersion(_ item: Item) -> String? {
+        if item.isAddons { return nil }
         guard installed(item) else { return nil }
         if item.isGame {
             // Files waiting in the seed are what the game has from its next start on (it takes them in then).
@@ -263,6 +359,8 @@ final class StoreClient {
     // MARK: getting an app
 
     func get(_ item: Item) {
+        if item.isAddons { return getAddons(item) }
+        if item.isGame, WoWFiles.installed, let blizzard { return getGame(item, blizzard) }
         guard let folder = resolve(), copying[item.id] == nil else { return }
         failed.remove(item.id)
         cancelled.remove(item.id)
@@ -320,9 +418,59 @@ final class StoreClient {
         }
     }
 
+    /// For tests (BureauRemote): Blizzard's build downloaded and handed to the game, the same as here or not.
+    func getGameAgain() -> Bool {
+        guard let item = items.first(where: \.isGame), let blizzard, copying[item.id] == nil else { return false }
+        getGame(item, blizzard)
+        return true
+    }
+
+    /// The game's new build from Blizzard: the next start of the game takes it in.
+    private func getGame(_ item: Item, _ live: BlizzardGame.Live) {
+        guard copying[item.id] == nil, gameTask == nil else { return }
+        failed.remove(item.id)
+        copying[item.id] = (.downloading, 0, 1)
+        tick()
+        log("\(item.name) \(live.version): download from Blizzard starts")
+        changed()
+        let began = Date(), folder = Self.staging.appendingPathComponent("wow-blizzard", isDirectory: true)
+        gameTask = Task {
+            do {
+                guard let here = await Task.detached(operation: { BlizzardGame.here() }).value else { throw StoreError.catalogue }
+                let id = item.id
+                let work = Task.detached(priority: .userInitiated) {
+                    try await BlizzardGame.download(live, info: here.info, into: folder) { done, total in
+                        Task { @MainActor in
+                            let store = StoreClient.shared
+                            guard done > 0, store.copying[id] != nil else { return }
+                            store.copying[id] = (.unpacking, done, total)
+                            store.changed()
+                        }
+                    }
+                    try Task.checkCancellation()
+                    try WoWFiles.give(folder)
+                }
+                try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+                log("\(item.name) \(live.version): ready in \(Int(Date().timeIntervalSince(began))) s, for the next start of the game")
+            } catch {
+                try? FileManager.default.removeItem(at: folder)
+                if Task.isCancelled { log("\(item.name): download stopped by the user") } else {
+                    failed.insert(item.id)
+                    log("\(item.name): stopped: \(error.localizedDescription)")
+                }
+            }
+            gameTask = nil
+            copying[item.id] = nil
+            BureauHub.shared.tick()
+            changed()
+        }
+    }
+
     /// Stops a download: at once while iCloud brings the archive down, after unpacking (a few seconds) otherwise.
     func cancel(_ item: Item) {
         guard copying[item.id] != nil else { return }
+        if item.isAddons { return addonsTask?.cancel() ?? () }
+        if item.isGame, let gameTask { return gameTask.cancel() }
         cancelled.insert(item.id)
         coordinators[item.id]?.cancel()
         log("\(item.name): stopping the download")
@@ -383,7 +531,7 @@ final class StoreClient {
     /// Opens what the Store installed: its icon in the Dock.
     func open(_ item: Item) {
         BureauHub.shared.openDock { dock in
-            item.isGame ? dock.key == "wow" : dock.app?.url.lastPathComponent == item.id
+            item.isGame || item.isAddons ? dock.key == "wow" : dock.app?.url.lastPathComponent == item.id
         }
     }
 }

@@ -26,6 +26,7 @@ import UIKit
 ///                                     arrows), flags as AppKit's (1<<17 Shift, 1<<18 Control, 1<<19 Option, 1<<20 Command)
 ///   POST /open?name=                  a Dock item (Files, Downloads, an app), as a click on it
 ///   POST /quit?name=                  an open app, as a right click on its Dock icon
+///   POST /wow?verify=1|again=1|addons=1|previous=1     Blizzard's build of the game checked against the one here, or taken again; its add-ons' versions, in the log; the client before the last update put back
 ///   POST /update[?check=1]            the latest version installed (Settings › Software Update); check: only the way to iOS's installer
 ///
 /// A window's title bar has three buttons from its left (close, minimize, full screen), 23 points apart on Henge X's
@@ -278,6 +279,18 @@ final class BureauRemote {
             guard let name = r.query["name"], !name.isEmpty else { return .error(400, "name") }
             let ok = hub.useDockItem(named: name, quit: r.path == "/quit")
             return ok ? .json(["ok": true]) : .error(404, "no Dock item named \(name)")
+        case ("POST", "/wow"):
+            // verify: Blizzard's build downloaded apart and compared with the game here; previous: the client before the last update.
+            if r.query["verify"] != nil {
+                Task.detached { await BlizzardGame.verify() }
+                return .json(["ok": true])
+            }
+            if r.query["addons"] != nil {
+                Task.detached { _ = await WoWAddons.check() }
+                return .json(["ok": true])
+            }
+            if r.query["again"] != nil { return StoreClient.shared.getGameAgain() ? .json(["ok": true]) : .error(409, "open the Store first") }
+            return r.query["previous"] != nil && WoWFiles.restorePrevious() ? .json(["ok": true]) : .error(409, "verify or previous; no client kept")
         case ("POST", "/update"):
             let ok = ZerethUpdate.shared.remote(onlyConnect: r.query["check"] != nil)
             return ok ? .json(["ok": true]) : .error(409, "no known version, or an update is under way")

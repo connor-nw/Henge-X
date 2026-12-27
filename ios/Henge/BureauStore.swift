@@ -88,8 +88,8 @@ final class BureauStore {
             if !q.isEmpty { return i.name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).contains(q) }
             switch section {
             case .discover: return true
-            case .apps: return !i.isGame
-            case .games: return i.isGame
+            case .apps: return !i.isGame && !i.isAddons
+            case .games: return i.isGame || i.isAddons
             case .updates: return client.installed(i) && client.outdated(i)
             }
         }.map { (index: $0.offset, item: $0.element) }
@@ -117,7 +117,7 @@ final class BureauStore {
             out.append(.status(DeskText.t("store.reading").replacingOccurrences(of: "%@", with: folder), dot: nil, line))
             out.append(.action(change, pill: false, link))
         case .found(let folder):
-            out.append(.status(folder + " · " + DeskText.apps(client.items.count), dot: green, line))
+            out.append(.status(folder + " · " + DeskText.apps(client.folderCount), dot: green, line))
             out.append(.action(change, pill: false, link))
         case .failed(let folder, let missing):
             out.append(.status(DeskText.t(missing ? "store.nocatalogue" : "store.unreadable").replacingOccurrences(of: "%@", with: folder),
@@ -148,8 +148,14 @@ final class BureauStore {
                 }
             } else if client.failed.contains(item.id) {
                 button = .retry
-                detail = DeskText.t("Copy stopped")
+                detail = DeskText.t(item.isAddons ? "store.addons.failed" : "Copy stopped")
                 warning = true
+            } else if item.isAddons, let a = client.addons {
+                let names = a.updates.map(\.title)
+                button = names.isEmpty ? .open : .update
+                if names.count > 1 { detail = DeskText.t("store.addons.new").replacingOccurrences(of: "%d", with: "\(names.count)") } else {
+                detail = names.isEmpty ? DeskText.t("store.addons.current").replacingOccurrences(of: "%d", with: "\(a.current.count)") : names[0]
+                }
             } else if client.installed(item) {
                 let here = client.installedVersion(item) ?? ""
                 if client.outdated(item) {
@@ -176,7 +182,10 @@ final class BureauStore {
             y += 20
         }
         y += 18
-        let note = DeskText.t("store.footnote")
+        var note = DeskText.t("store.footnote")
+        if let e = client.addons?.elsewhere, !e.isEmpty, WoWFiles.installed {
+            note += "\n\n" + DeskText.t("store.addons.elsewhere").replacingOccurrences(of: "%@", with: e.joined(separator: ", "))
+        }
         let h = ceil((note as NSString).boundingRect(with: CGSize(width: w, height: .greatestFiniteMagnitude), options: [.usesLineFragmentOrigin],
                                                     attributes: [.font: UIFont.systemFont(ofSize: 12)], context: nil).height)
         out.append(.note(note, CGRect(x: x, y: y, width: w, height: h)))
