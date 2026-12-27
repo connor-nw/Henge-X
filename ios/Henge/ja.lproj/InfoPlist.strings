@@ -1,0 +1,8 @@
+/* iOS's questions to the user, in the iPhone's language. */
+"NSCameraUsageDescription" = "許可したサイトが通話にカメラを使用します。音量ボタンをマウスボタンとして使うためにも使用しますが、録画や表示は行いません。";
+"NSMicrophoneUsageDescription" = "許可したサイトやアプリが通話と音声入力にマイクを使用します。";
+"NSCalendarsFullAccessUsageDescription" = "カレンダーに予定を表示し、入力した予定を追加します。";
+"NSRemindersFullAccessUsageDescription" = "カレンダーにリマインダーを表示し、完了や追加を行います。";
+"NSFaceIDUsageDescription" = "パスワードを入力する前にFace IDで確認します。";
+"NSPhotoLibraryUsageDescription" = "写真ライブラリを表示し、選択した画像をダウンロードにコピーします。";
+"NSLocalNetworkUsageDescription" = "コンピュータなしでこのiPhoneとペアリング（JIT）するためにローカルネットワークを使用します。";

@@ -86,6 +86,10 @@ final class BureauWebApps: NSObject, UNUserNotificationCenterDelegate {
 
     func remove(_ app: BureauWebApp) {
         apps.removeAll { $0.id == app.id }
+        // The microphone and the camera it was allowed go with it.
+        let media = UserDefaults.standard.stringArray(forKey: BureauBrowser.mediaKey) ?? []
+        UserDefaults.standard.set(media.filter { key in URL(string: "https://" + String(key.split(separator: " ").first ?? "")).map(app.owns) != true },
+                                  forKey: BureauBrowser.mediaKey)
         save()
         BureauBrowser.log("\(app.id) taken off the Dock")
     }

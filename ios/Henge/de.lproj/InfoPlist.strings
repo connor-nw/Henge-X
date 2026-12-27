@@ -1,0 +1,8 @@
+/* iOS's questions to the user, in the iPhone's language. */
+"NSCameraUsageDescription" = "Von dir erlaubte Websites können die Kamera für Anrufe verwenden. Zereth nutzt sie auch, um die Lautstärketasten als Maustasten zu verwenden; nichts wird aufgenommen oder angezeigt.";
+"NSMicrophoneUsageDescription" = "Von dir erlaubte Websites und Apps können das Mikrofon für Anrufe und Diktat verwenden.";
+"NSCalendarsFullAccessUsageDescription" = "Der Kalender zeigt deine Ereignisse und fügt neue hinzu.";
+"NSRemindersFullAccessUsageDescription" = "Der Kalender zeigt deine Erinnerungen, hakt sie ab und fügt neue hinzu.";
+"NSFaceIDUsageDescription" = "Zereth fragt nach Face ID, bevor ein Passwort eingesetzt wird.";
+"NSPhotoLibraryUsageDescription" = "Fotos zeigt deine Mediathek und kopiert ausgewählte Bilder in Downloads.";
+"NSLocalNetworkUsageDescription" = "Zereth nutzt das lokale Netzwerk, um sich ohne Computer mit diesem iPhone zu koppeln (JIT).";

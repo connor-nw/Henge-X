@@ -35,6 +35,10 @@ final class BureauBrowserView: UIView {
     /// The logins offered under a sign-in's field.
     private let fillPanel = UIView()
     private var fillViews: [RowView] = []
+    /// The files offered to a page that asked for one.
+    private let choicePanel = UIView()
+    private let choiceTitle = UILabel()
+    private var choiceViews: [RowView] = []
     private let dim = UIView(), sheet = UIView(), sheetTitle = UILabel(), sheetMessage = UILabel(), sheetField = UILabel()
     private let okButton = UILabel(), cancelButton = UILabel()
     private let sideView = UIView(), sideLine = UIView()
@@ -91,6 +95,9 @@ final class BureauBrowserView: UIView {
         addSubview(panel)
         fillPanel.isHidden = true
         addSubview(fillPanel)
+        choicePanel.isHidden = true
+        choicePanel.addSubview(choiceTitle)
+        addSubview(choicePanel)
         dim.isHidden = true
         addSubview(dim)
         sheet.isHidden = true
@@ -178,6 +185,7 @@ final class BureauBrowserView: UIView {
         layoutFind(l)
         layoutPanel(l)
         layoutFill(l)
+        layoutChoice(l)
         layoutSheet(l)
     }
 
@@ -428,6 +436,34 @@ final class BureauBrowserView: UIView {
         }
     }
 
+    /// Downloads' newest files, the iPhone's photos and files, and a way out.
+    private func layoutChoice(_ l: BureauBrowser.Layout) {
+        guard let p = l.choice, let c = browser.choice else {
+            choicePanel.isHidden = true
+            return
+        }
+        float(choicePanel, p)
+        choiceTitle.text = DeskText.t("Choose a File")
+        choiceTitle.font = .systemFont(ofSize: 13 * k, weight: .bold)
+        choiceTitle.textColor = ink
+        choiceTitle.frame = R(l.choiceTitle.offsetBy(dx: -p.minX, dy: -p.minY))
+        while choiceViews.count < l.choiceRows.count {
+            let r = RowView()
+            choicePanel.addSubview(r)
+            choiceViews.append(r)
+        }
+        while choiceViews.count > l.choiceRows.count { choiceViews.removeLast().removeFromSuperview() }
+        for (i, rv) in choiceViews.enumerated() {
+            rv.frame = R(l.choiceRows[i].offsetBy(dx: -p.minX, dy: -p.minY))
+            switch c.rows[i] {
+            case .file(let f): rv.set(symbol: "doc", title: f.name, detail: DeskText.t("Downloads"), highlighted: false, k: k)
+            case .photos: rv.set(symbol: "photo.on.rectangle", title: DeskText.t("iPhone’s Photos…"), detail: "", highlighted: false, k: k)
+            case .files: rv.set(symbol: "folder", title: DeskText.t("iPhone’s Files…"), detail: "", highlighted: false, k: k)
+            case .cancel: rv.set(symbol: "xmark", title: DeskText.t("Cancel"), detail: "", highlighted: false, k: k)
+            }
+        }
+    }
+
     private func layoutPanel(_ l: BureauBrowser.Layout) {
         guard let p = l.panel else {
             panel.isHidden = true
@@ -490,7 +526,7 @@ final class BureauBrowserView: UIView {
         }
         if let ok = l.ok {
             okButton.frame = R(ok.offsetBy(dx: -s.minX, dy: -s.minY))
-            okButton.text = DeskText.t("OK")
+            okButton.text = DeskText.t(d.ok)
             okButton.font = .systemFont(ofSize: 13 * k, weight: .medium)
             okButton.textColor = .white
             okButton.backgroundColor = Self.blue
@@ -499,7 +535,7 @@ final class BureauBrowserView: UIView {
         cancelButton.isHidden = l.cancel == nil
         if let c = l.cancel {
             cancelButton.frame = R(c.offsetBy(dx: -s.minX, dy: -s.minY))
-            cancelButton.text = DeskText.t("Cancel")
+            cancelButton.text = DeskText.t(d.cancel)
             cancelButton.font = .systemFont(ofSize: 13 * k, weight: .medium)
             cancelButton.textColor = ink
             cancelButton.backgroundColor = dark ? UIColor(white: 1, alpha: 0.12) : UIColor(white: 0, alpha: 0.07)

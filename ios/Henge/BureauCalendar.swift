@@ -51,7 +51,8 @@ final class BureauCalendar {
 
     func start() {
         today()
-        guard !started else { load(); return }
+        load()
+        guard !started else { return }
         started = true
         Task {
             eventsOpen = (try? await store.requestFullAccessToEvents()) ?? false

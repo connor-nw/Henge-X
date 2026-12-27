@@ -263,7 +263,7 @@ final class BureauRemote {
         case ("GET", "/phone"):
             // The phone's whole window as it shows, its own controls and iOS's menus included (Mac apps' hosted
             // pictures excepted: Henge X cannot draw them).
-            guard let w = MacScreenHub.shared.view?.window, let scene = w.windowScene else { return .error(409, "no window on the phone") }
+            guard let w = r.query["display"] == nil ? MacScreenHub.shared.view?.window : hub.view?.window, let scene = w.windowScene else { return .error(409, "no window on the phone") }
             let format = UIGraphicsImageRendererFormat()
             format.scale = 1
             let image = UIGraphicsImageRenderer(bounds: w.bounds, format: format).image { _ in

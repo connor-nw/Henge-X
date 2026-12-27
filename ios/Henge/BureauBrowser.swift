@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import GameController
+import AVFoundation
 import UIKit
 import WebKit
 
@@ -61,7 +62,16 @@ final class BureauBrowser: NSObject {
         let message: String
         let host: String
         var text: String
+        /// The buttons' words (DeskText), OK and Cancel without.
+        var ok = "OK", cancel = "Cancel"
         let done: (Bool, String?) -> Void
+    }
+
+    /// A page asked for a file, on a display: the newest ones in Downloads, and the iPhone's own photos and files.
+    struct FileChoice {
+        enum Row { case file(BureauFiles.Item), photos, files, cancel }
+        let rows: [Row]
+        let done: ([URL]?) -> Void
     }
 
     private(set) var tabs: [Tab] = []
@@ -88,6 +98,7 @@ final class BureauBrowser: NSObject {
     private(set) var highlighted = 0
     private(set) var dialog: Dialog?
     private(set) var fill: Fill?
+    private(set) var choice: FileChoice?
     /// The sidebar (Favorites, the recent History), the tabs' overview, and Find in the page (⌘F).
     private(set) var sidebarShown = false
     private(set) var overview = false
@@ -151,6 +162,9 @@ final class BureauBrowser: NSObject {
         var rows: [CGRect] = []
         var fill: CGRect?
         var fillRows: [CGRect] = []
+        var choice: CGRect?
+        var choiceTitle = CGRect.zero
+        var choiceRows: [CGRect] = []
         var sheet: CGRect?
         var sheetField: CGRect?
         var ok: CGRect?
@@ -264,6 +278,13 @@ final class BureauBrowser: NSObject {
             l.fill = panel
             l.fillRows = f.logins.indices.map { CGRect(x: panel.minX + 6, y: panel.minY + 6 + CGFloat($0) * rowH, width: w - 12, height: rowH) }
         }
+        if let f = choice, dialog == nil {
+            let c = l.content, w: CGFloat = 400, rowH: CGFloat = 38, h = 44 + CGFloat(f.rows.count) * rowH + 8
+            let panel = CGRect(x: (c.midX - w / 2).rounded(), y: c.minY + 24, width: w, height: h)
+            l.choice = panel
+            l.choiceTitle = CGRect(x: panel.minX + 18, y: panel.minY + 8, width: w - 36, height: 32)
+            l.choiceRows = f.rows.indices.map { CGRect(x: panel.minX + 8, y: panel.minY + 44 + CGFloat($0) * rowH, width: w - 16, height: rowH) }
+        }
         if let d = dialog {
             let w: CGFloat = 360, c = l.content
             let fieldH: CGFloat = d.kind == .prompt ? 36 : 0
@@ -272,7 +293,7 @@ final class BureauBrowser: NSObject {
             let sheet = CGRect(x: (c.midX - w / 2).rounded(), y: c.minY + 24, width: w, height: sh)
             l.sheet = sheet
             if d.kind == .prompt { l.sheetField = CGRect(x: sheet.minX + 20, y: sheet.maxY - 52 - 40, width: w - 40, height: 28) }
-            let bw: CGFloat = 96
+            let bw: CGFloat = d.ok == "OK" ? 96 : 120
             l.ok = CGRect(x: sheet.maxX - 20 - bw, y: sheet.maxY - 44, width: bw, height: 28)
             if d.kind != .alert { l.cancel = CGRect(x: sheet.maxX - 20 - 2 * bw - 10, y: sheet.maxY - 44, width: bw, height: 28) }
         }
@@ -325,7 +346,7 @@ final class BureauBrowser: NSObject {
     /// The page itself is at this point (no sheet or suggestions over it): a finger there is the page's.
     func pageArea(at p: CGPoint) -> Bool {
         let l = layout(size)
-        guard dialog == nil, !overview, current?.webView != nil, current?.start == false, l.content.contains(p) else { return false }
+        guard dialog == nil, choice == nil, !overview, current?.webView != nil, current?.start == false, l.content.contains(p) else { return false }
         if let panel = l.panel, panel.contains(p) { return false }
         if let panel = l.fill, panel.contains(p) { return false }
         return true
@@ -365,6 +386,10 @@ final class BureauBrowser: NSObject {
         if dialog != nil {
             if let ok = l.ok, ok.contains(p) { finishDialog(true) }
             else if let cancel = l.cancel, cancel.contains(p) { finishDialog(false) }
+            return
+        }
+        if choice != nil, p.y >= barHeight {
+            if let i = l.choiceRows.firstIndex(where: { $0.contains(p) }) { choose(row: i) }
             return
         }
         if let panel = l.panel, panel.contains(p) {
@@ -499,6 +524,7 @@ final class BureauBrowser: NSObject {
             if code == 53 || code == 36 || code == 76 { setOverview(false) }
             return true
         }
+        if choice != nil, code == 53 { finishChoice(nil); return true }
         if fill != nil, code == 53 { fill = nil; onChange?(); return true }
         if flags & Self.command != 0, shortcut(code: code, flags: flags) { return true }
         if editing { return fieldKey(code: code, chars: chars, flags: flags) }
@@ -906,6 +932,13 @@ final class BureauBrowser: NSObject {
         return c
     }()
 
+    nonisolated override func responds(to selector: Selector!) -> Bool {
+        if selector == NSSelectorFromString("webView:runOpenPanelWithParameters:initiatedByFrame:completionHandler:") {
+            return Thread.isMainThread && MainActor.assumeIsolated { BureauHub.shared.external }
+        }
+        return super.responds(to: selector)
+    }
+
     private func makeWebView(_ config: WKWebViewConfiguration? = nil) -> BureauWebView {
         let web = BureauWebView(frame: CGRect(x: 0, y: 0, width: 800, height: 600), configuration: config ?? configuration)
         web.browser = self
@@ -1072,6 +1105,86 @@ final class BureauBrowser: NSObject {
         }
         if let d = dialog { d.done(false, nil) }
         dialog = nil
+        finishChoice(nil)
+    }
+
+    /// The desk moved to another display: WebKit asks again what this answers there (a file, on a display only).
+    func displayChanged() {
+        for t in tabs {
+            t.webView?.uiDelegate = nil
+            t.webView?.uiDelegate = self
+        }
+    }
+
+    // MARK: a file for the page
+
+    private func finishChoice(_ urls: [URL]?) {
+        guard let c = choice else { return }
+        choice = nil
+        c.done(urls)
+        onChange?()
+    }
+
+    private func choose(row i: Int) {
+        guard let c = choice, let row = c.rows[safe: i] else { return }
+        switch row {
+        case .file(let f): finishChoice([f.url])
+        case .cancel: finishChoice(nil)
+        case .photos, .files:
+            choice = nil
+            var photo = false
+            if case .photos = row { photo = true }
+            // What is on the desk meanwhile; its button calls the iPhone's picker off.
+            var answered = false
+            show(.alert, DeskText.t("browser.chooseOnPhone"), host: "", ok: "Cancel") { _, _ in
+                if !answered { BureauHub.shared.cancelAttachment() }
+            }
+            BureauHub.shared.attach(photo: photo) { [weak self] urls in
+                answered = true
+                self?.dismissDialog()
+                Self.log("a file for the page from the iPhone: \(urls == nil ? "none" : "\(urls!.count)")")
+                c.done(urls)
+            }
+        }
+    }
+
+    /// Puts down a dialog that was only waiting.
+    private func dismissDialog() {
+        guard let d = dialog else { return }
+        dialog = nil
+        d.done(true, nil)
+        onChange?()
+    }
+
+    // MARK: the microphone and the camera
+
+    /// The sites allowed this time; a web app of the Dock is allowed for good (until it leaves the Dock).
+    private static var allowedMedia: Set<String> = []
+    static let mediaKey = "henge.webapps.media"
+
+    private func remembers(_ key: String) -> Bool {
+        Self.allowedMedia.contains(key) || (UserDefaults.standard.stringArray(forKey: Self.mediaKey) ?? []).contains(key)
+    }
+
+    private func remember(_ key: String, host: String) {
+        Self.allowedMedia.insert(key)
+        guard let app, URL(string: "https://" + host).map(app.owns) == true else { return }
+        let all = UserDefaults.standard.stringArray(forKey: Self.mediaKey) ?? []
+        if !all.contains(key) { UserDefaults.standard.set(all + [key], forKey: Self.mediaKey) }
+    }
+
+    /// iOS's own answer for the app, asked on the iPhone the first time.
+    private func openMedia(_ media: [AVMediaType], _ decide: @escaping (WKPermissionDecision) -> Void) {
+        let unasked = media.filter { AVCaptureDevice.authorizationStatus(for: $0) == .notDetermined }
+        guard !unasked.isEmpty else { decide(.grant); return }
+        show(.alert, DeskText.t("browser.answerOnPhone"), host: "", ok: "OK") { _, _ in }
+        Task { @MainActor in
+            var all = true
+            for m in unasked where all { all = await AVCaptureDevice.requestAccess(for: m) }
+            Self.log("iOS \(all ? "opens" : "refuses") it to Zereth")
+            dismissDialog()
+            decide(all ? .grant : .deny)
+        }
     }
 }
 
@@ -1187,16 +1300,52 @@ extension BureauBrowser: WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate 
         show(.prompt, prompt, frame, text: defaultText ?? "") { ok, text in completionHandler(ok ? text : nil) }
     }
 
-    /// The microphone or the camera, for a call: iOS asks, once per site and per launch.
+    /// A file for the page. WebKit asks here on a display only (`responds`): on the phone its own menu does it, which a
+    /// display shows where nothing can be touched, with pickers in processes of their own the pointer can't reach.
+    @available(iOS 18.4, *)
+    func webView(_ webView: WKWebView, runOpenPanelWith parameters: WKOpenPanelParameters, initiatedByFrame frame: WKFrameInfo,
+                 completionHandler: @escaping @MainActor @Sendable ([URL]?) -> Void) {
+        finishChoice(nil)
+        let files = BureauHub.shared.recentDownloads().filter { !$0.folder }.prefix(6)
+        choice = FileChoice(rows: files.map { .file($0) } + [.photos, .files, .cancel]) { completionHandler($0) }
+        Self.log("\(frame.securityOrigin.host) asks for a file: \(files.count) of Downloads offered")
+        onChange?()
+    }
+
+    /// The microphone or the camera, for a call or dictation. Asked on the desk: iOS's own question for the site would
+    /// come over it, in the app's window, where a display has no fingers.
     func webView(_ webView: WKWebView, requestMediaCapturePermissionFor origin: WKSecurityOrigin, initiatedByFrame frame: WKFrameInfo,
                  type: WKMediaCaptureType, decisionHandler: @escaping @MainActor @Sendable (WKPermissionDecision) -> Void) {
         Self.log("\(origin.host) asks for \(type == .camera ? "the camera" : type == .microphone ? "the microphone" : "the camera and microphone")")
-        decisionHandler(.prompt)
+        let media: [AVMediaType] = type == .camera ? [.video] : type == .microphone ? [.audio] : [.video, .audio]
+        let shut = media.contains { [.denied, .restricted].contains(AVCaptureDevice.authorizationStatus(for: $0)) }
+        if shut {
+            decisionHandler(.deny)
+            show(.alert, DeskText.t("browser.mediaOff"), host: origin.host, ok: "OK") { _, _ in }
+            return
+        }
+        let name = type == .camera ? "camera" : type == .microphone ? "microphone" : "both", key = origin.host + " " + name
+        if remembers(key) {
+            openMedia(media) { decisionHandler($0) }
+            return
+        }
+        let ask = DeskText.t("browser.ask." + name)
+        show(.confirm, ask, host: origin.host, ok: "Allow", cancel: "Don’t Allow") { [weak self] ok, _ in
+            guard ok, let self else { decisionHandler(.deny); return }
+            self.remember(key, host: origin.host)
+            // Once this dialog is down: iOS's answer may need another.
+            DispatchQueue.main.async { self.openMedia(media) { decisionHandler($0) } }
+        }
     }
 
     private func show(_ kind: Dialog.Kind, _ message: String, _ frame: WKFrameInfo, text: String, done: @escaping (Bool, String?) -> Void) {
+        show(kind, message, host: frame.securityOrigin.host, text: text, done: done)
+    }
+
+    private func show(_ kind: Dialog.Kind, _ message: String, host: String, text: String = "", ok: String = "OK", cancel: String = "Cancel",
+                      done: @escaping (Bool, String?) -> Void) {
         if let old = dialog { old.done(false, nil) }
-        dialog = Dialog(kind: kind, message: message, host: frame.securityOrigin.host, text: text, done: done)
+        dialog = Dialog(kind: kind, message: message, host: host, text: text, ok: ok, cancel: cancel, done: done)
         onChange?()
     }
 

@@ -396,6 +396,56 @@ final class BureauHub {
     static let phoneAction = Notification.Name("HengeDeskPhoneAction")
     /// An external display's view that came while the desk was on the phone: it takes the desk once the phone's goes.
     private weak var waiting: BureauUIView?
+    /// The display went a moment ago: the desk needn't wait for one before it takes the phone.
+    private(set) var displayLeft = false
+    /// iOS lists the display among its screens (checked as it came): its leaving that list means it is gone.
+    private var displayListed = false
+    private var backgroundChecks = 0
+    private var watching = false
+    private weak var displayView: BureauUIView?
+
+    /// Unplugged, the display's view can stay in its window with nobody told (2026-12-27: the desk stayed on a display
+    /// that was gone, the phone black). iOS's own notices, and a look every second, find it out.
+    func watchDisplays() {
+        guard !watching else { return }
+        watching = true
+        let names: [Notification.Name] = [UIScene.didDisconnectNotification, UIScene.willConnectNotification,
+                                          UIScreen.didDisconnectNotification, UIScreen.didConnectNotification]
+        for name in names {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { note in
+                let what = (note.object as? UIScene).map { "scene \($0.session.role.rawValue)" }
+                    ?? (note.object as? UIScreen).map { "screen \(Int($0.nativeBounds.width))x\(Int($0.nativeBounds.height))" } ?? "?"
+                MainActor.assumeIsolated {
+                    HengeLog.log("display", "\(name.rawValue): \(what)")
+                    BureauHub.shared.checkDisplay()
+                }
+            }
+        }
+    }
+
+    /// Why the display `v` is on isn't there any more, or nil.
+    private func gone(_ v: BureauUIView) -> String? {
+        guard let scene = v.window?.windowScene else { return "no window" }
+        if scene.activationState == .unattached || !UIApplication.shared.connectedScenes.contains(scene) { return "its scene is disconnected" }
+        if displayListed, !UIScreen.screens.contains(scene.screen) { return "iOS lists no such screen" }
+        // In the background while the phone's own scene is in front: nothing shows it.
+        let front = UIApplication.shared.connectedScenes.contains { $0 !== scene && $0.activationState == .foregroundActive }
+        backgroundChecks = scene.activationState == .background && front ? backgroundChecks + 1 : 0
+        return backgroundChecks >= 2 ? "its scene is in the background" : nil
+    }
+
+    func checkDisplay() {
+        if external, let v = view {
+            guard let why = gone(v) else { return }
+            Self.log("the display is gone (\(why))")
+            backgroundChecks = 0
+            detach(v)
+        } else if running, waiting == nil, let v = displayView, v !== view, let scene = v.window?.windowScene, view != nil,
+                  scene.activationState == .foregroundActive || scene.activationState == .foregroundInactive,
+                  UIApplication.shared.connectedScenes.contains(scene), UIScreen.screens.contains(scene.screen) {
+            attach(v, screen: scene.screen) // plugged in again, its view never having left its window
+        }
+    }
 
     func attach(_ v: BureauUIView, screen: UIScreen) {
         if let view, view !== v, view.window != nil {
@@ -412,6 +462,11 @@ final class BureauHub {
         display = screen
         external = v.external
         if v.external {
+            displayView = v
+            displayLeft = false
+            displayListed = UIScreen.screens.contains(screen)
+            backgroundChecks = 0
+            Self.log("the display's scene: \(v.window?.windowScene?.activationState.rawValue ?? -9), listed among iOS's screens: \(displayListed)")
             MacExternalUIView.logModes(screen)
             MacExternalUIView.chooseLargestMode(screen)
             let px = screen.currentMode?.size ?? screen.nativeBounds.size
@@ -453,6 +508,7 @@ final class BureauHub {
             attach(w, screen: screen)
         } else if v.external, running {
             Self.log("the external display went: the desk comes back to the phone")
+            displayLeft = true
             NotificationCenter.default.post(name: Self.displayChanged, object: nil)
         }
     }
@@ -476,24 +532,105 @@ final class BureauHub {
         photos.onChange = { [weak self] in self?.view?.photosChanged() }
         calendar.onChange = { [weak self] in self?.view?.calendarChanged() }
         Self.log("desktop up: \(dock.count) items in the Dock (\(dock.map(\.name).joined(separator: ", ")))")
+        for e in entries { fit(e, from: keptSize) }
         view?.rebuild()
+        if let f = focused { focus(f) }
         BureauRemote.shared.start()
     }
 
-    func end() {
+    /// The desk as it was when the display changed, for its windows to take the same places on the next.
+    private var keptSize = CGSize.zero
+
+    /// `keeping`: the desk moves to another display. The windows Zereth draws go with it, their pages as they were; an
+    /// app in a process of its own has a screen of the old display's size, and stops.
+    func end(keeping: Bool = false) {
         guard running else { return }
         running = false
         BureauRemote.shared.stop()
-        for e in entries {
+        overlayTouch?.cancel()
+        overlayTouch = nil
+        finishAttachment(nil)
+        let kept = keeping ? entries.filter { $0.process == nil && $0.kind != .mac && $0.kind != .wow } : []
+        for e in entries where !kept.contains(where: { $0 === e }) {
             e.process?.stop()
             e.browser?.closeAll()
         }
-        entries.removeAll()
-        focused = nil
+        keptSize = size
+        entries = kept
+        if let f = focused, !kept.contains(where: { $0 === f }) { focused = kept.last }
+        if !keeping { focused = nil }
         captured = nil
         moving = nil
         view?.rebuild()
-        Self.log("desktop closed")
+        Self.log(keeping ? "desktop closed, \(kept.count) windows kept for the next display" : "desktop closed")
+    }
+
+    /// A window of the last display on this one: the same share of the desk, none larger than it.
+    private func fit(_ e: BureauEntry, from old: CGSize) {
+        e.browser?.displayChanged()
+        guard old.width > 0, old != size else { return }
+        let top = size.height - Self.menuHeight, bottom = Self.dockReserve
+        func place(_ f: CGRect) -> CGRect {
+            let w = min(f.width, size.width - 20), h = min(f.height, top - bottom - 8)
+            let cx = f.midX / old.width * size.width, cy = f.midY / old.height * size.height
+            return CGRect(x: min(max(cx - w / 2, 10), size.width - w - 10).rounded(), y: min(max(cy - h / 2, bottom), top - 8 - h).rounded(),
+                          width: w.rounded(), height: h.rounded())
+        }
+        e.zoomSaved = nil
+        if let saved = e.savedFrame {
+            e.savedFrame = place(saved)
+            e.frame = CGRect(origin: .zero, size: size)
+        } else {
+            e.frame = place(e.frame)
+        }
+    }
+
+    // MARK: a file for a page
+
+    /// A page on the display asked for a file and the iPhone's picker is up: what gets the file.
+    private var attachment: (([URL]?) -> Void)?
+
+    /// The iPhone's photos or files, on the iPhone: iOS's pickers can't be clicked on a display.
+    func attach(photo: Bool, _ done: @escaping ([URL]?) -> Void) {
+        finishAttachment(nil)
+        attachment = done
+        NotificationCenter.default.post(name: Self.phoneAction, object: photo ? "attachPhoto" : "attachFile")
+    }
+
+    /// Called off from the desk: the iPhone's picker goes too.
+    func cancelAttachment() {
+        NotificationCenter.default.post(name: Self.phoneAction, object: "attachCancel")
+        finishAttachment(nil)
+    }
+
+    func finishAttachment(_ urls: [URL]?) {
+        let done = attachment
+        attachment = nil
+        done?(urls)
+    }
+
+    // MARK: what iOS shows over the desk
+
+    /// The pointer's finger in something iOS put over the desk on a display.
+    private var overlayTouch: HengeTouch?
+
+    /// A menu or an alert of iOS over the desk on a display, where nothing can be touched: the pointer is its finger.
+    /// Returns whether the click was its.
+    private func overlay(_ type: Int32, at p: CGPoint) -> Bool {
+        if let t = overlayTouch {
+            guard let at = view?.overlayPoint(p) else { t.cancel(); overlayTouch = nil; return true }
+            if type == 6 { t.move(to: at) }
+            if type == 2 {
+                t.move(to: at)
+                t.end()
+                overlayTouch = nil
+            }
+            return true
+        }
+        guard type == 1 || type == 3 || type == 25, external, let o = view?.overlay(at: p) else { return false }
+        Self.log("press at \(Int(p.x)),\(Int(p.y)): \(o.name), over the desk")
+        if type == 1 { overlayTouch = HengeTouch.touchAt(o.point, in: o.view) }
+        return true
     }
 
     /// Once a second, from the display's view: the Dock follows the apps brought in.
@@ -673,6 +810,7 @@ final class BureauHub {
     func mouse(_ type: Int32, _ x: Double, _ y: Double, _ clicks: Int32, _ flags: UInt) {
         let p = CGPoint(x: x, y: y)
         pointer(at: p)
+        if overlay(type, at: p) { return }
         switch type {
         case 1, 3, 25: press(type, p, clicks, flags)
         case 2, 4, 26: release(type, p, clicks, flags)
@@ -2065,6 +2203,26 @@ final class BureauUIView: UIView {
         return web.hitTest(web.convert(windowPoint, from: nil), with: nil) ?? web
     }
 
+    /// What iOS put over the desk in this window (an alert, a page's menu): the view there, and the point in it.
+    private weak var overlayView: UIView?
+    func overlay(at p: CGPoint) -> (view: UIView, point: CGPoint, name: String)? {
+        guard let window, k > 0 else { return nil }
+        let at = canvas.convert(CGPoint(x: p.x * k, y: (hub.size.height - p.y) * k), to: nil)
+        for v in window.subviews.reversed() {
+            if isDescendant(of: v) { return nil }
+            guard !v.isHidden, v.alpha > 0.01, v.hitTest(v.convert(at, from: nil), with: nil) != nil else { continue }
+            overlayView = v
+            return (v, v.convert(at, from: nil), String(describing: type(of: v)))
+        }
+        return nil
+    }
+
+    /// The same point in the view the pointer's finger was put down in.
+    func overlayPoint(_ p: CGPoint) -> CGPoint? {
+        guard let v = overlayView, v.window != nil else { return nil }
+        return v.convert(canvas.convert(CGPoint(x: p.x * k, y: (hub.size.height - p.y) * k), to: nil), from: nil)
+    }
+
     /// A rectangle of the desk in the window's points.
     func windowRect(fromDesk d: CGRect) -> CGRect { canvas.convert(rect(d), to: nil) }
 
@@ -2296,9 +2454,11 @@ final class BureauUIView: UIView {
             hub.detach(self)
             return
         }
+        hub.watchDisplays()
         hub.attach(self, screen: screen)
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
+                self?.hub.checkDisplay()
                 self?.hub.tick()
                 self?.refreshBars()
             }
@@ -2851,7 +3011,23 @@ final class BureauUIView: UIView {
             shownShape = shape
             Self.shape(arrow, shape)
         }
-        arrow.position = CGPoint(x: hub.cursor.x * k, y: (hub.size.height - hub.cursor.y) * k)
+        let at = CGPoint(x: hub.cursor.x * k, y: (hub.size.height - hub.cursor.y) * k)
+        // Over what iOS puts on the desk too (an alert, a page's menu), which covers the canvas.
+        if hub.external, let window, let last = window.subviews.last, !isDescendant(of: last) {
+            if arrow.superlayer !== window.layer {
+                window.layer.addSublayer(arrow)
+                arrow.zPosition = 100_000
+            }
+            arrow.setAffineTransform(CGAffineTransform(scaleX: fold, y: fold))
+            arrow.position = canvas.convert(at, to: nil)
+        } else {
+            if arrow.superlayer !== canvas.layer {
+                canvas.layer.addSublayer(arrow)
+                arrow.zPosition = 100
+                arrow.setAffineTransform(.identity)
+            }
+            arrow.position = at
+        }
         // Fingers on the phone have no pointer: none in touch mode, unless a mouse is paired.
         let touching = !UserDefaults.standard.bool(forKey: MacScreenUIView.trackpadKey) && GCMouse.current == nil
         arrow.isHidden = !hub.running || hub.pointerInGame || touching
@@ -3636,6 +3812,33 @@ private struct BureauExternalModifier: ViewModifier {
 
 // MARK: - The phone
 
+/// A photo, a video or a file chosen on the iPhone for a page, copied where the page can read it.
+private struct BureauAttachment: Transferable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .item) { received in
+            guard let url = copy(received.file) else { throw CocoaError(.fileReadUnknown) }
+            return BureauAttachment(url: url)
+        }
+    }
+
+    static func copy(_ url: URL) -> URL? {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("attachments/" + UUID().uuidString, isDirectory: true)
+        let to = folder.appendingPathComponent(url.lastPathComponent)
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try FileManager.default.copyItem(at: url, to: to)
+            return to
+        } catch {
+            BureauHub.log("a file for a page couldn't be copied: \(error.localizedDescription)")
+            return nil
+        }
+    }
+}
+
 /// iOS's share sheet, for Settings › Log on the desk.
 private struct BureauShareSheet: UIViewControllerRepresentable {
     let items: [Any]
@@ -3667,6 +3870,8 @@ struct BureauScreen: View {
     /// What became of an export from Passwords.
     @State private var passwordsNote: String?
     @ObservedObject private var jit = JITCoordinator.shared
+    /// A photo or a file for a page on the display (BureauHub.attach), chosen here.
+    @State private var attaching = false
     /// Bumped when a display comes or goes: the desk starts again where it now belongs.
     @State private var generation = 0
 
@@ -3682,9 +3887,18 @@ struct BureauScreen: View {
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         .modifier(BureauExternalModifier())
-        .photosPicker(isPresented: $pickingPhoto, selection: $photo, matching: .images)
+        .photosPicker(isPresented: $pickingPhoto, selection: $photo, matching: attaching ? PHPickerFilter.any(of: [.images, .videos]) : PHPickerFilter.images,
+                      preferredItemEncoding: .compatible)
+        .onChange(of: pickingPhoto) { up in if !up { attachmentClosed() } }
+        .onChange(of: pickingApp) { up in if !up { attachmentClosed() } }
         .fileImporter(isPresented: $pickingApp,
-                      allowedContentTypes: pickingStoreFolder ? [.folder] : [.diskImage, .applicationBundle, .folder]) { result in
+                      allowedContentTypes: attaching ? [.item] : pickingStoreFolder ? [.folder] : [.diskImage, .applicationBundle, .folder]) { result in
+            if attaching {
+                attaching = false
+                guard case .success(let url) = result else { BureauHub.shared.finishAttachment(nil); return }
+                BureauHub.shared.finishAttachment(BureauAttachment.copy(url).map { [$0] })
+                return
+            }
             let forStore = pickingStoreFolder
             pickingStoreFolder = false
             switch result {
@@ -3712,6 +3926,15 @@ struct BureauScreen: View {
         }
         .onChange(of: photo) { item in
             guard let item else { return }
+            if attaching {
+                attaching = false
+                photo = nil
+                Task {
+                    let file = try? await item.loadTransferable(type: BureauAttachment.self)
+                    BureauHub.shared.finishAttachment(file.map { [$0.url] })
+                }
+                return
+            }
             Task {
                 let data = try? await item.loadTransferable(type: Data.self)
                 await MainActor.run {
@@ -3723,9 +3946,25 @@ struct BureauScreen: View {
         .task(id: generation) { await start() }
         .onReceive(NotificationCenter.default.publisher(for: BureauHub.phoneAction)) { note in
             switch note.object as? String {
-            case "photo": pickingPhoto = true
-            case "app": pickingApp = true
+            case "attachPhoto":
+                attaching = true
+                pickingPhoto = true
+            case "attachFile":
+                attaching = true
+                pickingStoreFolder = false
+                pickingApp = true
+            case "attachCancel":
+                attaching = false
+                pickingPhoto = false
+                pickingApp = false
+            case "photo":
+                attaching = false
+                pickingPhoto = true
+            case "app":
+                attaching = false
+                pickingApp = true
             case "storeFolder":
+                attaching = false
                 pickingStoreFolder = true
                 pickingApp = true
             case "jit": jit.showSetup = true
@@ -3737,7 +3976,7 @@ struct BureauScreen: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: BureauHub.displayChanged)) { _ in
-            stop()
+            stop(keeping: true)
             desk = nil
             onPhone = false
             generation += 1
@@ -3772,7 +4011,7 @@ struct BureauScreen: View {
         // Again after a display came or went: the phone's desk leaves first (SwiftUI removes it on its next pass).
         if generation > 0 { try? await Task.sleep(nanoseconds: 400_000_000) }
         // An external display's accessory comes a moment after this screen; without one, the desk goes on the phone.
-        for _ in 0..<15 where hub.display == nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+        for _ in 0..<15 where hub.display == nil && !hub.displayLeft { try? await Task.sleep(nanoseconds: 100_000_000) }
         if hub.display == nil {
             onPhone = true
             for _ in 0..<20 where hub.display == nil { try? await Task.sleep(nanoseconds: 50_000_000) }
@@ -3794,9 +4033,20 @@ struct BureauScreen: View {
         desk = hub.size
     }
 
-    private func stop() {
+    private func stop(keeping: Bool = false) {
         MacScreenHub.shared.bureau = nil
-        BureauHub.shared.end()
+        BureauHub.shared.end(keeping: keeping)
+    }
+
+    /// The picker went down: without a choice a moment later, the page is told so.
+    private func attachmentClosed() {
+        guard attaching else { return }
+        Task {
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            guard attaching, !pickingPhoto, !pickingApp else { return }
+            attaching = false
+            BureauHub.shared.finishAttachment(nil)
+        }
     }
 }
 

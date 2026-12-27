@@ -1,0 +1,8 @@
+/* iOS's questions to the user, in the iPhone's language. */
+"NSCameraUsageDescription" = "Zereth can use the volume buttons as the trackpad's mouse buttons, which needs the camera active (no video is recorded, saved or shown), and sites you allow can use the camera for calls.";
+"NSMicrophoneUsageDescription" = "Sites and apps you allow on the desk can use the microphone for calls and dictation.";
+"NSCalendarsFullAccessUsageDescription" = "The desk’s Calendar shows your events and adds the ones you write there.";
+"NSRemindersFullAccessUsageDescription" = "The desk’s Calendar shows your reminders, ticks them and adds the ones you write there.";
+"NSFaceIDUsageDescription" = "Zereth asks for Face ID before it fills a password in a page.";
+"NSPhotoLibraryUsageDescription" = "The desk’s Photos shows your library and copies the pictures you choose to its Downloads.";
+"NSLocalNetworkUsageDescription" = "Zereth uses the local network to pair with this iPhone for JIT, without a computer.";
