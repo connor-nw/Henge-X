@@ -54,6 +54,8 @@ jobs:
   # The engine's own tests (CPU translator, MMU, exceptions, devices) on Apple silicon: the JIT runs
   # arm64 code natively, so this is the one place every engine change is exercised before a device.
   engine-tests:
+    # After the build: when GitHub has a single machine to give, the app gets it.
+    needs: build
     # GitHub's Xcode 27 image (macOS 27): the only one with Xcode 27.2 and the iOS 27.2 SDK.
     runs-on: xcode-27
     timeout-minutes: 30

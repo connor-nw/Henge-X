@@ -90,6 +90,7 @@ final class ZerethUpdate {
 
     /// The pane opened: the answer it shows isn't an old one.
     func shown() {
+        ZerethIdentity.takeIn()
         switch phase {
         case .idle, .upToDate, .unreachable: check()
         default: break

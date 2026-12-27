@@ -1,7 +1,7 @@
 # .github/workflows/retry-build.yml
 #
 # GitHub's xcode-27 machines run short at times: a job no machine takes within 15 minutes is cancelled by GitHub, before
-# any step. This starts such a build again, up to eight times. A build that failed in one of its steps, or that a newer
+# any step. This starts such a build again, up to twenty times. A build that failed in one of its steps, or that a newer
 # push replaced, is left alone.
 
 name: Retry build
@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   retry:
-    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 8 && github.event.workflow_run.head_branch == 'main'
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 20 && github.event.workflow_run.head_branch == 'main'
     runs-on: ubuntu-latest
     steps:
       - name: Start again the jobs no machine took
