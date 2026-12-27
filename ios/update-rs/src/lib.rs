@@ -1,0 +1,104 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+//! See Cargo.toml. The C interface is ios/Henge/Native/ZerethUpdate.h's; nothing of the key is ever logged or written.
+
+pub mod install;
+pub mod sign;
+
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::path::Path;
+use std::ptr::null_mut;
+
+/// What is being done (0 unpacking, 1 signing, 2 connecting, 3 sending, 4 installing) and how far it is, from 0 to 1.
+pub type Progress = extern "C" fn(step: i32, fraction: f64, context: *mut c_void);
+
+#[derive(Clone, Copy)]
+pub struct Report {
+    call: Progress,
+    context: *mut c_void,
+}
+// The Swift side's callback only hands the numbers to the main queue.
+unsafe impl Send for Report {}
+unsafe impl Sync for Report {}
+
+impl Report {
+    pub fn new(call: Progress, context: *mut c_void) -> Self {
+        Self { call, context }
+    }
+    pub fn say(&self, step: i32, fraction: f64) {
+        (self.call)(step, fraction.clamp(0.0, 1.0), self.context)
+    }
+}
+
+unsafe fn bytes<'a>(p: *const u8, n: usize) -> &'a [u8] {
+    if p.is_null() || n == 0 { &[] } else { unsafe { std::slice::from_raw_parts(p, n) } }
+}
+
+unsafe fn text(p: *const c_char) -> Result<String, String> {
+    if p.is_null() {
+        return Err("a missing argument".into());
+    }
+    unsafe { CStr::from_ptr(p) }.to_str().map(str::to_string).map_err(|e| e.to_string())
+}
+
+fn answer(r: Result<(), String>) -> *mut c_char {
+    match r {
+        Ok(()) => null_mut(),
+        Err(e) => CString::new(e.replace('\0', " ")).unwrap_or_default().into_raw(),
+    }
+}
+
+fn caught(f: impl FnOnce() -> Result<(), String>) -> *mut c_char {
+    answer(std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err("the updater stopped unexpectedly".into())))
+}
+
+/// Unpacks the IPA into `folder` (made anew) and signs it as this iPhone's Zereth: `bundle_id` is the running app's own.
+/// `key` is the RSA private key (PKCS#1 DER), `certificate` its certificate (DER), `profile` the app's
+/// embedded.mobileprovision. Returns NULL, or what went wrong (zereth_update_string_free).
+///
+/// # Safety
+/// Pointers must be valid for their lengths; strings NUL-terminated.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zereth_update_sign(
+    ipa: *const c_char, folder: *const c_char, bundle_id: *const c_char,
+    key: *const u8, key_len: usize, certificate: *const u8, certificate_len: usize, profile: *const u8, profile_len: usize,
+    progress: Progress, context: *mut c_void,
+) -> *mut c_char {
+    caught(|| unsafe {
+        let report = Report::new(progress, context);
+        let (ipa, folder, bundle_id) = (text(ipa)?, text(folder)?, text(bundle_id)?);
+        let app = sign::unpack(Path::new(&ipa), Path::new(&folder), &report)?;
+        report.say(1, 0.0);
+        sign::sign(&app, &bundle_id, bytes(key, key_len), bytes(certificate, certificate_len), bytes(profile, profile_len))?;
+        report.say(1, 1.0);
+        Ok(())
+    })
+}
+
+/// Installs the app signed in `folder` over the pairing (`pairing`, an RPPairing plist), the phone answering at
+/// `address` on one of `ports`. iOS stops Zereth while it installs, so a success may never return. NULL, or what went
+/// wrong. With `check` set, only connects and says whether iOS's installer answers.
+///
+/// # Safety
+/// As zereth_update_sign.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zereth_update_install(
+    folder: *const c_char, pairing: *const u8, pairing_len: usize, address: *const c_char, ports: *const u16, port_count: usize,
+    check: bool, progress: Progress, context: *mut c_void,
+) -> *mut c_char {
+    caught(|| unsafe {
+        let report = Report::new(progress, context);
+        let address = text(address)?;
+        let ports = if ports.is_null() { &[][..] } else { std::slice::from_raw_parts(ports, port_count) };
+        let folder = if check { None } else { Some(sign::app_in(Path::new(&text(folder)?))?) };
+        install::run(folder.as_deref(), bytes(pairing, pairing_len), &address, ports, report)
+    })
+}
+
+/// # Safety
+/// `s` comes from this library, or is NULL.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zereth_update_string_free(s: *mut c_char) {
+    if !s.is_null() {
+        drop(unsafe { CString::from_raw(s) });
+    }
+}

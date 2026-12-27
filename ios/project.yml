@@ -143,6 +143,18 @@ targets:
             fi
           done
         basedOnDependencyAnalysis: false
+      - name: Embed the updater
+        # What Zereth signs and installs its own updates with (scripts/build_update.sh), opened by ZerethUpdate.swift.
+        script: |
+          set -e
+          DST="$TARGET_BUILD_DIR/$FRAMEWORKS_FOLDER_PATH"
+          mkdir -p "$DST"
+          [ -f "$SRCROOT/deps/libzereth_update.dylib" ] || "$SRCROOT/scripts/build_update.sh"
+          cp -f "$SRCROOT/deps/libzereth_update.dylib" "$DST/"
+          if [ -n "$EXPANDED_CODE_SIGN_IDENTITY" ] && [ "$CODE_SIGNING_ALLOWED" != "NO" ]; then
+            codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --timestamp=none "$DST/libzereth_update.dylib"
+          fi
+        basedOnDependencyAnalysis: false
       - name: Embed StikJIT
         # As in Husk: the helper links StikJIT; it lives in the app's Frameworks
         # with a minimal Info.plist (installd refuses one without), signed here.

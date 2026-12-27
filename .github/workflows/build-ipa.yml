@@ -4,7 +4,8 @@
 # supported iPhone and iPad (A14 / M1 or newer, iOS 17+), from a clean checkout, as WindowsiOS X's
 # build-ipa.yml builds WindowsiOS-X.ipa.
 #
-#   push to main or claude/**                build, keep both files as workflow artifacts
+#   push to main or claude/**                build, keep both files as workflow artifacts; main: publish them too
+#                                            (release build-<number>), which is where Zereth updates itself from
 #   push of a tag like hengex-v1.0.0      the same, and publish them on that tag's release
 #   Run workflow (Actions tab, manual)       the same from the branch you pick; "release" also publishes
 #
@@ -247,17 +248,33 @@ jobs:
           if-no-files-found: error
 
       - name: Release
-        if: startsWith(github.ref, 'refs/tags/hengex-v') || inputs.release
+        # Every change of main (and a tag, or "release" by hand): Zereth on an iPhone reads zereth.json from the latest
+        # release and updates itself with the IPA beside it (ios/Henge/ZerethUpdate.swift). Nothing in it is secret: the
+        # IPA is ad hoc signed, and each iPhone signs it with its own user's certificate.
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/hengex-v') || inputs.release
         working-directory: Henge
         env:
           GH_TOKEN: ${{ github.token }}
           TAG_INPUT: ${{ inputs.tag }}
         run: |
           set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/release"; cd "$RUNNER_TEMP/release"
+          cp ~/Desktop/Henge-X.ipa ~/Desktop/Henge-X.tipa .
+          printf '{"commit":"%s","date":"%s","size":%s,"sha256":"%s"}\n' "$GITHUB_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            "$(stat -f %z Henge-X.ipa)" "$(shasum -a 256 Henge-X.ipa | cut -d' ' -f1)" > zereth.json
+          cat zereth.json
           TAG="$TAG_INPUT"
           if [ -z "$TAG" ]; then
-            if [[ "$GITHUB_REF" == refs/tags/* ]]; then TAG="${GITHUB_REF#refs/tags/}"; else TAG="hengex-v$VERSION"; fi
+            if [[ "$GITHUB_REF" == refs/tags/* ]]; then TAG="${GITHUB_REF#refs/tags/}"; else TAG="build-$GITHUB_RUN_NUMBER"; fi
           fi
-          gh release view "$TAG" >/dev/null 2>&1 || gh release create "$TAG" --target "$GITHUB_SHA" --title "Henge X $TAG" \
-            --notes "macOS on iPhone and iPad (A14 / M1 or newer, iOS 17+). Henge-X.ipa: SideStore / AltStore. Henge-X.tipa: TrollStore. JIT: StikDebug, TrollStore or the built-in helper (iOS 26+)."
-          gh release upload "$TAG" ~/Desktop/Henge-X.ipa ~/Desktop/Henge-X.tipa --clobber
+          R=(-R "$GITHUB_REPOSITORY")
+          # All the files at once, on a draft made public last: "latest" never shows a release with a part of them.
+          if gh release view "$TAG" "${R[@]}" >/dev/null 2>&1; then gh release upload "$TAG" "${R[@]}" Henge-X.ipa Henge-X.tipa zereth.json --clobber
+          else
+            gh release create "$TAG" "${R[@]}" --draft --target "$GITHUB_SHA" --title "Zereth $TAG" \
+              --notes "$(git -C "$GITHUB_WORKSPACE/Henge" log -1 --format=%s)" Henge-X.ipa Henge-X.tipa zereth.json
+          fi
+          gh release edit "$TAG" "${R[@]}" --draft=false --latest
+          # Only the five newest builds are kept.
+          gh release list "${R[@]}" --limit 100 --json tagName,createdAt --jq 'map(select(.tagName | startswith("build-"))) | sort_by(.createdAt) | reverse | .[5:][].tagName' |
+            while read -r old; do gh release delete "$old" "${R[@]}" --yes --cleanup-tag; done

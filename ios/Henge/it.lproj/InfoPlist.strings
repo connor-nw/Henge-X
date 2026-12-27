@@ -3,6 +3,6 @@
 "NSMicrophoneUsageDescription" = "I siti e le app che autorizzi possono usare il microfono per chiamate e dettatura.";
 "NSCalendarsFullAccessUsageDescription" = "Il Calendario mostra i tuoi eventi e aggiunge quelli che scrivi.";
 "NSRemindersFullAccessUsageDescription" = "Il Calendario mostra i tuoi promemoria, li spunta e aggiunge quelli che scrivi.";
-"NSFaceIDUsageDescription" = "Zereth chiede Face ID prima di inserire una password.";
+"NSFaceIDUsageDescription" = "Zereth chiede Face ID prima di inserire una password o firmare un aggiornamento.";
 "NSPhotoLibraryUsageDescription" = "Foto mostra la tua libreria e copia in Download le immagini che scegli.";
 "NSLocalNetworkUsageDescription" = "Zereth usa la rete locale per abbinarsi a questo iPhone (JIT), senza computer.";

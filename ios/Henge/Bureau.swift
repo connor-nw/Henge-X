@@ -528,6 +528,10 @@ final class BureauHub {
         files.setUp()
         files.onChange = { [weak self] in self?.view?.filesChanged() }
         settings.onChange = { [weak self] in self?.view?.settingsChanged() }
+        NotificationCenter.default.addObserver(forName: ZerethUpdate.changed, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { if self?.settings.page == .update { self?.view?.settingsChanged() } }
+        }
+        ZerethUpdate.shared.start()
         store.onChange = { [weak self] in self?.view?.storeChanged() }
         photos.onChange = { [weak self] in self?.view?.photosChanged() }
         calendar.onChange = { [weak self] in self?.view?.calendarChanged() }

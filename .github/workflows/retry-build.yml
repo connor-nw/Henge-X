@@ -1,0 +1,36 @@
+# .github/workflows/retry-build.yml
+#
+# GitHub's xcode-27 machines run short at times: a job no machine takes within 15 minutes is cancelled by GitHub, before
+# any step. This starts such a build again, up to eight times. A build that failed in one of its steps, or that a newer
+# push replaced, is left alone.
+
+name: Retry build
+
+on:
+  workflow_run:
+    workflows: [Build IPA]
+    types: [completed]
+
+permissions:
+  actions: write
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 8 && github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Start again the jobs no machine took
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          set -euo pipefail
+          API="repos/$GITHUB_REPOSITORY"
+          [ "$(gh api "$API/commits/main" --jq .sha)" = "$SHA" ] || { echo "main has moved on: nothing to do"; exit 0; }
+          bad="$(gh api "$API/actions/runs/$RUN/attempts/$ATTEMPT/jobs" --jq '[.jobs[] | select(.conclusion != "success")]')"
+          n="$(jq length <<< "$bad")"; untaken="$(jq '[.[] | select((.runner_name // "") == "")] | length' <<< "$bad")"
+          echo "$n jobs didn't succeed, $untaken of them never had a machine"
+          [ "$n" -gt 0 ] && [ "$n" = "$untaken" ] || { echo "a job failed in its steps: not started again"; exit 0; }
+          gh api -X POST "$API/actions/runs/$RUN/rerun-failed-jobs"

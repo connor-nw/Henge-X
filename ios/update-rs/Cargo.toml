@@ -1,0 +1,30 @@
+# Zereth updating itself on the iPhone (ios/Henge/ZerethUpdate.swift): an IPA unpacked, signed with the user's own
+# certificate and profile, and handed to iOS's installer over the phone's own pairing (LocalDevVPN's loopback).
+# Built by ios/scripts/build_update.sh into libzereth_update.dylib, in the app's Frameworks: a library of its own, so
+# its Rust runtime can't clash with libhusk_rppairing.a's.
+[package]
+name = "zereth_update"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-2.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+idevice = { version = "=0.1.69", default-features = false, features = ["ring", "remote_pairing", "tunnel_tcp_stack", "rsd", "tcp", "afc", "installation_proxy"] }
+apple-codesign-quick = "=0.1.0"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "fs"] }
+plist = "1.8"
+rsa = "0.9.9"
+x509-cert = "0.2.5"
+der = "0.7.10"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = "debuginfo"

@@ -13,6 +13,7 @@ TROLLSTORE=false
 OUT="${HENGE_IPA_OUT:-$HOME/Desktop/Henge-X.ipa}" # HENGE_IPA_OUT: somewhere else (a trial build that must not replace the one on the Desktop)
 [ "$TROLLSTORE" = true ] && OUT="${OUT%.ipa}.tipa"
 [ -d "$IOS/deps/StikJIT.xcframework" ] || "$IOS/scripts/fetch_deps.sh"
+"$IOS/scripts/build_update.sh"
 cd "$IOS"
 xcodegen generate >/dev/null
 DD="$IOS/build/DerivedData"
@@ -53,7 +54,7 @@ APP="$DD/Build/Products/Release-iphoneos/Henge.app"
 rc=0
 for f in "$APP/Henge" "$APP/henge-jit.js" "$APP/PlugIns/HengeJITHelper.appex/HengeJITHelper" \
          "$APP/PlugIns/HengeMacProcess.appex/HengeMacProcess" "$APP/PlugIns/HengeWoWProcess.appex/HengeWoWProcess" \
-         "$APP/Frameworks/libspAppKit.dylib" "$APP/Frameworks/libspSystem.dylib" \
+         "$APP/Frameworks/libzereth_update.dylib" "$APP/Frameworks/libspAppKit.dylib" "$APP/Frameworks/libspSystem.dylib" \
          "$APP/Frameworks/StikJIT.framework/StikJIT" "$APP/Frameworks/StikJIT.framework/Info.plist"; do
     if [ -f "$f" ]; then printf "  ok       %s\n" "${f#$APP/}"; else echo "  MISSING  ${f#$APP/}" >&2; rc=1; fi
 done

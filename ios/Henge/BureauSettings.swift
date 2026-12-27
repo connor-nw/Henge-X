@@ -12,7 +12,7 @@ final class BureauSettings {
     enum Page: Int, CaseIterable {
         case wifi, battery, general, appearance, dock, wallpaper, displays, apps, passwords
         /// General's sub-panes: a Mac's, then what is Zereth's own.
-        case about, storage, language, jit, memory, log
+        case about, update, storage, language, jit, memory, log
 
         static let sidebar: [[Page]] = [[.wifi, .battery], [.general, .appearance, .dock, .displays, .wallpaper], [.apps, .passwords]]
 
@@ -28,6 +28,7 @@ final class BureauSettings {
             case .apps: return DeskText.t("Apps")
             case .passwords: return DeskText.t("Passwords")
             case .about: return DeskText.t("About")
+            case .update: return DeskText.t("Software Update")
             case .storage: return DeskText.t("Storage")
             case .language: return DeskText.t("Language & Region")
             case .jit: return DeskText.t("JIT")
@@ -37,7 +38,7 @@ final class BureauSettings {
         }
 
         /// The sidebar's pane a sub-pane belongs to.
-        var parent: Page { [.about, .storage, .language, .jit, .memory, .log].contains(self) ? .general : self }
+        var parent: Page { [.about, .update, .storage, .language, .jit, .memory, .log].contains(self) ? .general : self }
 
         /// Its icon: the Mac's own pane's (icones-mac.sh), else a symbol on a coloured tile.
         var pane: String {
@@ -52,6 +53,7 @@ final class BureauSettings {
             case .apps: return "pane-apps"
             case .passwords: return "pane-passwords"
             case .about: return "pane-about"
+            case .update: return "pane-update"
             case .storage: return "pane-storage"
             case .language: return "pane-language"
             case .jit: return "pane-vpn"
@@ -74,6 +76,7 @@ final class BureauSettings {
             case .apps: return ("square.grid.3x3.fill", grey)
             case .passwords: return ("key.fill", grey)
             case .about: return ("laptopcomputer", grey)
+            case .update: return ("gear.badge", grey)
             case .storage: return ("internaldrive.fill", grey)
             case .language: return ("globe", blue)
             case .jit: return ("network", blue)
@@ -92,7 +95,7 @@ final class BureauSettings {
         case language(String), appearance(DeskTheme.Appearance), slide(Slide), flip(Switch), phone
         case wallpaper(String), addPhoto
         case selectApp(Int), addApp, removeApp
-        case setUpJIT, shareLog, deletePasswords
+        case setUpJIT, shareLog, deletePasswords, update
     }
 
     /// What the pane shows, in the window's points from its top left before scrolling.
@@ -300,7 +303,7 @@ final class BureauSettings {
             out.append(.header(page: .general, title: DeskText.t("General"), text: text, frame: box))
             y += box.height + 10
             func to(_ p: Page) -> Row { (label: p.title, value: nil, pane: p, checked: false, chevron: true) }
-            rows([to(.about), to(.storage)])
+            rows([to(.about), to(.update), to(.storage)])
             rows([to(.language)])
             rows([to(.jit), to(.memory), to(.log)])
 
@@ -315,6 +318,57 @@ final class BureauSettings {
                   (label: DeskText.t("Memory limit"), value: ByteText.string(UInt64(Entitlements.memoryLimitAtLaunch)), pane: nil,
                    checked: false, chevron: false)])
             footnote(DeskText.t("about.credits"))
+
+        case .update:
+            let u = ZerethUpdate.shared
+            func day(_ d: Date?) -> String {
+                d.map { $0.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: DeskText.locale)) } ?? "–"
+            }
+            var list = [row("Zereth", day(ZerethUpdate.built))]
+            var button: String?, note: String?
+            switch u.phase {
+            case .idle, .checking: list.append(row(DeskText.t("Latest version"), DeskText.t("Checking…")))
+            case .unreachable:
+                list.append(row(DeskText.t("Latest version"), "–"))
+                note = DeskText.t("update.unreachable")
+                button = "Check Again"
+            case .upToDate:
+                list.append(row(DeskText.t("Latest version"), DeskText.t("Zereth is up to date")))
+                button = "Check Again"
+            case .available(let r):
+                list.append(row(DeskText.t("Latest version"), "\(day(r.date)) · \(ByteText.string(UInt64(max(r.size, 0))))"))
+                button = "Update Now"
+            case .working: list.append(row(DeskText.t("Latest version"), day(u.release?.date)))
+            case .failed(let why, let vpn):
+                list.append(row(DeskText.t("Latest version"), day(u.release?.date)))
+                note = why
+                button = vpn ? "Connect LocalDevVPN" : "Try Again"
+            }
+            rows(list)
+            if case .working(let step, let part) = u.phase {
+                let box = CGRect(x: x, y: y, width: w, height: 70)
+                let name: String
+                switch step {
+                case .connecting: name = "Connecting…"
+                case .downloading: name = "Downloading…"
+                case .signing: name = "Signing…"
+                case .sending: name = "Preparing…"
+                case .installing: name = "Installing…"
+                }
+                out.append(.group(box))
+                out.append(.bar([(CGFloat(part), UIColor(red: 0.20, green: 0.48, blue: 0.96, alpha: 1), DeskText.t(name))],
+                                CGRect(x: x + 10, y: y + 14, width: w - 20, height: 14)))
+                y += box.height + 10
+                if step == .downloading { button = "Stop" }
+            }
+            if let button {
+                out.append(.button(DeskText.t(button), CGRect(x: x + w - 200, y: y, width: 200, height: 28)))
+                y += 40
+            }
+            if let note { footnote(note) }
+            rows([row(DeskText.t("Signing certificate"), DeskText.t(ZerethIdentity.present ? "On this iPhone" : "Missing")),
+                  row(DeskText.t("Valid until"), ZerethUpdate.profileEnd?.formatted(Date.FormatStyle(date: .abbreviated, time: .omitted, locale: DeskText.locale)) ?? "–")])
+            footnote(DeskText.t("update.footnote"))
 
         case .language:
             section(DeskText.t("Language"))
@@ -498,6 +552,7 @@ final class BureauSettings {
                 switch page {
                 case .jit: return (Action.setUpJIT, f)
                 case .passwords: return (Action.deletePasswords, f)
+                case .update: return (Action.update, f)
                 case .wifi: return (Action.phone, f)
                 default: return (Action.shareLog, f)
                 }
@@ -556,6 +611,7 @@ final class BureauSettings {
                 NotificationCenter.default.post(name: BureauHub.phoneAction, object: "deleteGame")
             }
         case .setUpJIT: NotificationCenter.default.post(name: BureauHub.phoneAction, object: "jit")
+        case .update: ZerethUpdate.shared.press()
         case .deletePasswords:
             if deletingPasswords { BureauPasswords.shared.delete() }
             deletingPasswords.toggle()
@@ -612,6 +668,7 @@ final class BureauSettings {
         scroll = 0
         selectedApp = nil
         deletingPasswords = false
+        if p == .update { ZerethUpdate.shared.shown() }
         if p == .apps || p == .storage { MacAppsStore.shared.reload(measuring: true) }
         onChange?()
     }
