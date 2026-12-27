@@ -12,7 +12,9 @@ import UIKit
 final class BureauCalendar {
     static let toolbarHeight: CGFloat = 52
     static let sidebarWidth: CGFloat = 250
-    static let weekdayHeight: CGFloat = 24
+    /// Under the toolbar, the month's name in large letters and Today, as on a Mac; then the days' names.
+    static let headerHeight: CGFloat = 46
+    static let weekdayHeight: CGFloat = 26
     static let chip: CGFloat = 17
 
     /// What is being added.
@@ -114,7 +116,7 @@ final class BureauCalendar {
     // MARK: layout, in the window's points from its top left
 
     var grid: CGRect {
-        let top = Self.toolbarHeight + Self.weekdayHeight
+        let top = Self.toolbarHeight + Self.headerHeight + Self.weekdayHeight
         return CGRect(x: Self.sidebarWidth, y: top, width: max(size.width - Self.sidebarWidth, 7), height: max(size.height - top, 6))
     }
 
@@ -161,10 +163,10 @@ final class BureauCalendar {
     private var rowsHeight: CGFloat = 0
 
     private var right: CGFloat { size.width - 12 }
-    var next: CGRect { CGRect(x: right - 30, y: 12, width: 30, height: 28) }
-    var todayButton: CGRect { CGRect(x: next.minX - 100, y: 12, width: 100, height: 28) }
-    var previous: CGRect { CGRect(x: todayButton.minX - 30, y: 12, width: 30, height: 28) }
-    var plus: CGRect { CGRect(x: previous.minX - 44, y: 12, width: 34, height: 28) }
+    var next: CGRect { CGRect(x: right - 25, y: Self.toolbarHeight + 9, width: 25, height: 25) }
+    var todayButton: CGRect { CGRect(x: next.minX - 102, y: next.minY, width: 102, height: 25) }
+    var previous: CGRect { CGRect(x: todayButton.minX - 25, y: next.minY, width: 25, height: 25) }
+    var plus: CGRect { CGRect(x: Self.sidebarWidth + 9, y: 8, width: 36, height: 36) }
 
     var sheet: CGRect { CGRect(x: ((size.width - 380) / 2).rounded(), y: Self.toolbarHeight + 14, width: 380, height: 128) }
     var draftField: CGRect { CGRect(x: sheet.minX + 16, y: sheet.minY + 50, width: sheet.width - 32, height: 30) }
@@ -183,7 +185,7 @@ final class BureauCalendar {
     func resize(_ s: CGSize) { size = s }
 
     func isControl(at p: CGPoint) -> Bool {
-        p.y >= Self.toolbarHeight || [plus, previous, todayButton, next].contains { $0.insetBy(dx: -3, dy: -3).contains(p) }
+        p.y >= Self.toolbarHeight + Self.headerHeight || p.x < Self.sidebarWidth && p.y >= Self.toolbarHeight || [plus, previous, todayButton, next].contains { $0.insetBy(dx: -3, dy: -3).contains(p) }
     }
 
     // MARK: input
@@ -372,7 +374,7 @@ final class BureauCalendar {
 /// Its window, drawn.
 final class BureauCalendarView: UIView {
     private var model: BureauCalendar { BureauHub.shared.calendar }
-    private static let blue = UIColor(red: 0.039, green: 0.518, blue: 1, alpha: 1)
+    private static var blue: UIColor { DeskPalette.accent }
     private static let red = UIColor(red: 1, green: 0.27, blue: 0.23, alpha: 1)
 
     override init(frame: CGRect) {
@@ -385,6 +387,14 @@ final class BureauCalendarView: UIView {
     required init?(coder: NSCoder) { fatalError() }
 
     func refresh() { setNeedsDisplay() }
+
+    /// A calendar's colour, brought towards the text's so that it is read on its own light tint.
+    private static func tint(_ a: UIColor, _ b: UIColor) -> UIColor {
+        var x: (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0), y = x
+        a.getRed(&x.0, green: &x.1, blue: &x.2, alpha: &x.3)
+        b.getRed(&y.0, green: &y.1, blue: &y.2, alpha: &y.3)
+        return UIColor(red: x.0 * 0.65 + y.0 * 0.35, green: x.1 * 0.65 + y.1 * 0.35, blue: x.2 * 0.65 + y.2 * 0.35, alpha: 1)
+    }
 
     override func draw(_ rect: CGRect) {
         let k = bounds.width / max(BureauHub.shared.entries.first { $0.kind == .calendar }?.frame.width ?? bounds.width, 1), m = model
@@ -414,29 +424,34 @@ final class BureauCalendarView: UIView {
         let symbols = c.shortStandaloneWeekdaySymbols
         for i in 0..<7 {
             let w = m.grid.width / 7
-            text(symbols[(i + c.firstWeekday - 1) % 7], CGRect(x: m.grid.minX + CGFloat(i) * w, y: BureauCalendar.toolbarHeight, width: w - 8, height: BureauCalendar.weekdayHeight),
-                 11, .medium, grey, .right)
+            text(symbols[(i + c.firstWeekday - 1) % 7], CGRect(x: m.grid.minX + CGFloat(i) * w, y: BureauCalendar.toolbarHeight + BureauCalendar.headerHeight, width: w - 8, height: BureauCalendar.weekdayHeight),
+                 14, .regular, [1, 7].contains((i + c.firstWeekday - 1) % 7 + 1) ? grey : ink, .right)
         }
         for (i, d) in m.days.enumerated() {
             let r = m.cell(i), inside = c.isDate(d, equalTo: m.month, toGranularity: .month)
+            if c.isDateInWeekend(d) { fill(r, DeskPalette.ink.withAlphaComponent(0.035)) }
             if d == m.day { fill(r, Self.blue.withAlphaComponent(0.10)) }
             DeskPalette.line.setFill()
             let q = R(r)
             UIRectFill(CGRect(x: q.minX, y: q.minY, width: q.width, height: line))
             if i % 7 > 0 { UIRectFill(CGRect(x: q.minX, y: q.minY, width: line, height: q.height)) }
-            let number = CGRect(x: r.maxX - 25, y: r.minY + 3, width: 20, height: 18)
+            let number = CGRect(x: r.maxX - 28, y: r.minY + 3, width: 23, height: 18)
             let now = c.isDateInToday(d)
-            if now { fill(CGRect(x: number.midX - 10, y: number.midY - 10, width: 20, height: 20), Self.red, 10) }
-            text("\(c.component(.day, from: d))", number, 12, now ? .semibold : .regular, now ? .white : inside ? ink : grey.withAlphaComponent(0.6), .center)
+            if now { fill(CGRect(x: number.midX - 11, y: number.midY - 10.5, width: 22, height: 22), Self.red, 11) }
+            text("\(c.component(.day, from: d))", number, 14, now ? .semibold : .regular, now ? .white : inside ? ink : grey.withAlphaComponent(0.6), .center)
             let list = m.events[d] ?? [], room = m.chips, count = list.count > room ? max(room - 1, 0) : list.count
             for n in 0..<count {
                 let e = list[n], f = m.chipFrame(n, in: r), color = UIColor(cgColor: e.calendar.cgColor)
                 if e.isAllDay {
-                    fill(f, color.withAlphaComponent(inside ? 0.85 : 0.4), 4)
-                    text(e.title ?? "", f.insetBy(dx: 5, dy: 0), 10.5, .medium, .white)
+                    fill(f, color.withAlphaComponent(inside ? 0.32 : 0.16), 7.5)
+                    fill(CGRect(x: f.minX + 4, y: f.midY - 3, width: 6, height: 6), color, 3)
+                    text(e.title ?? "", CGRect(x: f.minX + 14, y: f.minY, width: f.width - 18, height: f.height), 11, .regular,
+                         Self.tint(color, ink).withAlphaComponent(inside ? 1 : 0.6))
                 } else {
-                    fill(CGRect(x: f.minX + 2, y: f.midY - 3, width: 6, height: 6), color, 3)
-                    text(e.title ?? "", CGRect(x: f.minX + 11, y: f.minY, width: f.width - 11, height: f.height), 10.5, .regular, inside ? ink : grey)
+                    let room: CGFloat = f.width > 120 ? 38 : 0
+                    fill(CGRect(x: f.minX, y: f.midY - 6, width: 3.5, height: 12), color, 1.75)
+                    text(e.title ?? "", CGRect(x: f.minX + 8, y: f.minY, width: f.width - 8 - room, height: f.height), 11, .regular, inside ? ink : grey)
+                    if room > 0 { text(time(e.startDate), CGRect(x: f.maxX - room, y: f.minY, width: room - 2, height: f.height), 10, .regular, grey, .right) }
                 }
             }
             if list.count > count, room > 0 { text("+\(list.count - count)", m.chipFrame(count, in: r).insetBy(dx: 5, dy: 0), 10.5, .medium, grey) }
@@ -477,7 +492,7 @@ final class BureauCalendarView: UIView {
 
         // The toolbar.
         let name = m.month.formatted(Date.FormatStyle(locale: locale).month(.wide).year())
-        text(name.prefix(1).uppercased() + name.dropFirst(), CGRect(x: BureauCalendar.sidebarWidth + 16, y: 12, width: max(m.plus.minX - BureauCalendar.sidebarWidth - 26, 0), height: 28), 17, .bold, ink)
+        text(name.prefix(1).uppercased() + name.dropFirst(), CGRect(x: BureauCalendar.sidebarWidth + 15, y: BureauCalendar.toolbarHeight + 3, width: max(m.previous.minX - BureauCalendar.sidebarWidth - 26, 0), height: 38), 28, .bold, ink)
         func button(_ r: CGRect, _ s: String) {
             fill(r, DeskPalette.chosen, r.height / 2)
             text(s, r, 12.5, .medium, ink, .center)
@@ -488,7 +503,8 @@ final class BureauCalendarView: UIView {
                 .withTintColor(ink, renderingMode: .alwaysOriginal) else { return }
             i.draw(at: CGPoint(x: r.midX * k - i.size.width / 2, y: r.midY * k - i.size.height / 2))
         }
-        symbol(m.plus, "plus")
+        DeskDraw.capsule(R(m.plus), k: k)
+        DeskDraw.symbol("plus", 16 * k, .regular, ink.withAlphaComponent(0.9), at: CGPoint(x: m.plus.midX * k, y: m.plus.midY * k))
         symbol(m.previous, "chevron.left")
         button(m.todayButton.insetBy(dx: 4, dy: 0), DeskText.t("Today"))
         symbol(m.next, "chevron.right")

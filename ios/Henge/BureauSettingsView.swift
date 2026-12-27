@@ -8,7 +8,7 @@ final class BureauSettingsView: UIView {
     private let previewGlass = UIVisualEffectView(effect: nil)
     private var previewIcons: [UIImageView] = []
 
-    private static let blue = UIColor(red: 0.184, green: 0.486, blue: 0.965, alpha: 1)
+    private static var blue: UIColor { DeskPalette.accent }
     private static var ink: UIColor { DeskPalette.ink }
     private static var grey: UIColor { DeskPalette.grey }
     private static var page: UIColor { DeskPalette.settingsPage }
@@ -95,9 +95,18 @@ final class BureauSettingsView: UIView {
             image.draw(in: r)
             return
         }
-        p.symbol.color.setFill()
-        UIBezierPath(roundedRect: r.insetBy(dx: r.width * 0.06, dy: r.height * 0.06), cornerRadius: r.width * 0.24).fill()
-        symbol(p.symbol.name, color: .white, in: r.insetBy(dx: r.width * 0.26, dy: r.height * 0.26))
+        // A Mac's tile: its margin, its corners, lighter at the top.
+        let tile = r.insetBy(dx: r.width * 0.098, dy: r.height * 0.098), ctx = UIGraphicsGetCurrentContext()
+        ctx?.saveGState()
+        UIBezierPath(roundedRect: tile, cornerRadius: tile.width * 0.26).addClip()
+        var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+        p.symbol.color.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+        let top = UIColor(red: min(red + 0.09, 1), green: min(green + 0.09, 1), blue: min(blue + 0.09, 1), alpha: 1)
+        if let g = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [top.cgColor, p.symbol.color.cgColor] as CFArray, locations: [0, 1]) {
+            ctx?.drawLinearGradient(g, start: tile.origin, end: CGPoint(x: tile.minX, y: tile.maxY), options: [])
+        }
+        ctx?.restoreGState()
+        symbol(p.symbol.name, color: .white, in: tile.insetBy(dx: tile.width * 0.17, dy: tile.height * 0.17))
     }
 
     /// Henge X's own icon, for its row at the top of the sidebar (where a Mac shows its account).
@@ -113,6 +122,7 @@ final class BureauSettingsView: UIView {
         func R(_ r: CGRect) -> CGRect { CGRect(x: r.minX * k, y: r.minY * k, width: r.width * k, height: r.height * k) }
         func font(_ size: CGFloat, _ weight: UIFont.Weight) -> UIFont { .systemFont(ofSize: size * k, weight: weight) }
         let ctx = UIGraphicsGetCurrentContext()
+        ctx?.interpolationQuality = .high
 
         Self.page.setFill()
         UIRectFill(bounds)
@@ -125,53 +135,40 @@ final class BureauSettingsView: UIView {
         ctx?.restoreGState()
 
         // The toolbar: back and forward in a capsule, the pane's name (General has its own in its header).
+        let thin = max(0.5, 0.5 * k), sideW = BureauSettings.sidebarWidth * k, barH = BureauSettings.toolbarHeight * k
+        DeskDraw.toolbar(CGRect(x: sideW, y: 0, width: bounds.width - sideW, height: barH), front: active, scrolled: s.scroll > 0, k: k)
         let back = R(BureauSettings.backButton()), forward = R(BureauSettings.forwardButton())
         let capsule = back.union(forward)
-        DeskPalette.control.setFill()
-        let cap = UIBezierPath(roundedRect: capsule, cornerRadius: capsule.height / 2)
-        ctx?.saveGState()
-        ctx?.setShadow(offset: CGSize(width: 0, height: 0.5 * k), blur: 2 * k, color: UIColor(white: 0, alpha: 0.14).cgColor)
-        cap.fill()
-        ctx?.restoreGState()
-        Self.line.setFill()
-        UIBezierPath(rect: CGRect(x: back.maxX - 0.5, y: back.minY + 9 * k, width: max(1, 0.5 * k), height: back.height - 18 * k)).fill()
-        symbol("chevron.left", color: s.canGoBack ? Self.ink : Self.grey.withAlphaComponent(0.45), in: back.insetBy(dx: 12 * k, dy: 10 * k))
-        symbol("chevron.right", color: s.canGoForward ? Self.ink : Self.grey.withAlphaComponent(0.45), in: forward.insetBy(dx: 12 * k, dy: 10 * k))
+        DeskDraw.capsule(capsule, k: k)
+        DeskDraw.navigation(back, forward, back: s.canGoBack, forward: s.canGoForward, k: k)
         if s.page != .general {
             let title = s.page.title as NSString
             let ta: [NSAttributedString.Key: Any] = [.font: font(15, .semibold), .foregroundColor: Self.ink]
             let tsz = title.size(withAttributes: ta)
-            title.draw(at: CGPoint(x: forward.maxX + 14 * k, y: capsule.midY - tsz.height / 2), withAttributes: ta)
+            title.draw(at: CGPoint(x: forward.maxX + 12 * k, y: capsule.midY - tsz.height / 2), withAttributes: ta)
         }
 
         // The sidebar, the full height, under the traffic lights.
         Self.sidebar.setFill()
         UIRectFill(CGRect(x: 0, y: 0, width: BureauSettings.sidebarWidth * k, height: bounds.height))
-        Self.line.setFill()
-        UIRectFill(CGRect(x: BureauSettings.sidebarWidth * k - max(1, 0.5 * k), y: 0, width: max(1, 0.5 * k), height: bounds.height))
+        DeskPalette.sidebarEdge.setFill()
+        UIRectFill(CGRect(x: sideW - thin, y: 0, width: thin, height: bounds.height))
 
         // The search field.
-        let field = R(BureauSettings.search)
-        DeskPalette.searchField.setFill()
-        UIBezierPath(roundedRect: field, cornerRadius: field.height / 2).fill()
-        symbol("magnifyingglass", color: Self.grey, in: CGRect(x: field.minX + 9 * k, y: field.midY - 6.5 * k, width: 13 * k, height: 13 * k))
-        let typed = !s.query.isEmpty
-        ((typed ? s.query : DeskText.t("Search")) as NSString).draw(
-            at: CGPoint(x: field.minX + 28 * k, y: field.midY - 8.5 * k),
-            withAttributes: [.font: font(13, .regular), .foregroundColor: typed ? Self.ink : Self.grey])
+        DeskDraw.search(R(BureauSettings.search), text: s.query, editing: false, k: k)
 
-        // Henge X's own row, where a Mac has its account.
-        let acc = R(BureauSettings.account)
-        let pic = CGRect(x: acc.minX + 6 * k, y: acc.midY - 18 * k, width: 36 * k, height: 36 * k)
-        if let icon = Self.appIcon {
+        // The account: the Mac's own name and picture when it copied them in, else Zereth's.
+        let acc = R(BureauSettings.account), owner = DeskIcons.owner
+        let pic = CGRect(x: acc.minX + 6 * k, y: acc.midY - 19 * k, width: 38 * k, height: 38 * k)
+        if let icon = DeskIcons.own("account") ?? Self.appIcon {
             ctx?.saveGState()
-            UIBezierPath(roundedRect: pic, cornerRadius: 8.5 * k).addClip()
+            UIBezierPath(ovalIn: pic).addClip()
             icon.draw(in: pic)
             ctx?.restoreGState()
         }
-        ("Zereth" as NSString).draw(at: CGPoint(x: pic.maxX + 10 * k, y: acc.midY - 17 * k),
+        ((owner ?? "Zereth") as NSString).draw(at: CGPoint(x: pic.maxX + 8 * k, y: acc.midY - 17 * k),
                                      withAttributes: [.font: font(13, .semibold), .foregroundColor: Self.ink])
-        (HengeLog.deviceModel as NSString).draw(at: CGPoint(x: pic.maxX + 10 * k, y: acc.midY + 1 * k),
+        ((owner == nil ? HengeLog.deviceModel : "Zereth") as NSString).draw(at: CGPoint(x: pic.maxX + 8 * k, y: acc.midY + 2 * k),
                                                withAttributes: [.font: font(11, .regular), .foregroundColor: Self.grey])
 
         // The panes.
@@ -181,7 +178,7 @@ final class BureauSettingsView: UIView {
                 (active ? Self.blue : DeskPalette.chosen).setFill()
                 UIBezierPath(roundedRect: f, cornerRadius: 8 * k).fill()
             }
-            paneIcon(r.page, in: CGRect(x: f.minX + 8 * k, y: f.midY - 10.5 * k, width: 21 * k, height: 21 * k))
+            paneIcon(r.page, in: CGRect(x: f.minX + 7 * k, y: f.midY - 12 * k, width: 24 * k, height: 24 * k))
             let white = here && active
             (r.page.title as NSString).draw(at: CGPoint(x: f.minX + 36 * k, y: f.midY - 8.5 * k),
                                            withAttributes: [.font: font(13, .regular), .foregroundColor: white ? UIColor.white : Self.ink])
@@ -196,14 +193,14 @@ final class BureauSettingsView: UIView {
 
         case .header(let page, let title, let text, let f):
             let r = R(f)
-            paneIcon(page, in: CGRect(x: r.midX - 26 * k, y: r.minY + 20 * k, width: 52 * k, height: 52 * k))
+            paneIcon(page, in: CGRect(x: r.midX - 29 * k, y: r.minY + 20 * k, width: 58 * k, height: 58 * k))
             let para = NSMutableParagraphStyle()
             para.alignment = .center
-            (title as NSString).draw(in: CGRect(x: r.minX, y: r.minY + 80 * k, width: r.width, height: 30 * k),
+            (title as NSString).draw(in: CGRect(x: r.minX, y: r.minY + 88 * k, width: r.width, height: 30 * k),
                                      withAttributes: [.font: font(22, .bold), .foregroundColor: Self.ink, .paragraphStyle: para])
-            (text as NSString).draw(with: CGRect(x: r.minX + 30 * k, y: r.minY + 110 * k, width: r.width - 60 * k, height: r.height - 110 * k),
+            (text as NSString).draw(with: CGRect(x: r.minX + 14 * k, y: r.minY + 116 * k, width: r.width - 28 * k, height: r.height - 116 * k),
                                     options: [.usesLineFragmentOrigin],
-                                    attributes: [.font: font(12.5, .regular), .foregroundColor: Self.ink.withAlphaComponent(0.78),
+                                    attributes: [.font: font(12, .regular), .foregroundColor: Self.ink.withAlphaComponent(0.78),
                                                  .paragraphStyle: para],
                                     context: nil)
 
@@ -216,19 +213,17 @@ final class BureauSettingsView: UIView {
                 Self.blue.setFill()
                 UIBezierPath(roundedRect: r.insetBy(dx: 5 * k, dy: 3 * k), cornerRadius: 7 * k).fill()
             }
-            var x = r.minX + 12 * k
+            var x = r.minX + 10 * k
             if let pane {
-                paneIcon(pane, in: CGRect(x: x, y: r.midY - 11 * k, width: 22 * k, height: 22 * k))
-                x += 34 * k
+                paneIcon(pane, in: CGRect(x: x, y: r.midY - 14 * k, width: 28 * k, height: 28 * k))
+                x += 38 * k
             } else if let icon {
-                icon.draw(in: CGRect(x: x - 2 * k, y: r.midY - 13 * k, width: 26 * k, height: 26 * k))
-                x += 34 * k
-            } else {
-                x += 2 * k
+                icon.draw(in: CGRect(x: x - 2 * k, y: r.midY - 16 * k, width: 32 * k, height: 32 * k))
+                x += 38 * k
             }
             let ink = selected ? UIColor.white : Self.ink
             (label as NSString).draw(at: CGPoint(x: x, y: r.midY - 8.5 * k), withAttributes: [.font: font(13, .regular), .foregroundColor: ink])
-            var right = r.maxX - 14 * k
+            var right = r.maxX - 10 * k
             if chevron {
                 symbol("chevron.right", color: Self.grey.withAlphaComponent(0.7), in: CGRect(x: right - 8 * k, y: r.midY - 6 * k, width: 8 * k, height: 12 * k))
                 right -= 18 * k
@@ -241,13 +236,13 @@ final class BureauSettingsView: UIView {
             if checked { symbol("checkmark", color: Self.blue, in: CGRect(x: r.maxX - 30 * k, y: r.midY - 7 * k, width: 14 * k, height: 14 * k)) }
             if separator {
                 Self.line.setFill()
-                UIRectFill(CGRect(x: x, y: r.maxY - max(1, 0.5 * k), width: r.maxX - 12 * k - x, height: max(1, 0.5 * k)))
+                UIRectFill(CGRect(x: r.minX + 10 * k, y: r.maxY - max(0.5, 0.5 * k), width: r.width - 20 * k, height: max(0.5, 0.5 * k)))
             }
 
         case .button(let title, let f):
             let r = R(f)
             DeskPalette.control.setFill()
-            let b = UIBezierPath(roundedRect: r, cornerRadius: 7 * k)
+            let b = UIBezierPath(roundedRect: r, cornerRadius: r.height / 2)
             let ctx = UIGraphicsGetCurrentContext()
             ctx?.saveGState()
             ctx?.setShadow(offset: CGSize(width: 0, height: 0.5 * k), blur: 1.5 * k, color: UIColor(white: 0, alpha: 0.2).cgColor)
@@ -258,7 +253,7 @@ final class BureauSettingsView: UIView {
             (title as NSString).draw(at: CGPoint(x: r.midX - sz.width / 2, y: r.midY - sz.height / 2), withAttributes: a)
 
         case .mode(let a, let selected, let f):
-            let r = R(f), pic = CGRect(x: r.minX, y: r.minY, width: r.width, height: 46 * k)
+            let r = R(f), pic = CGRect(x: r.minX, y: r.minY, width: r.width, height: 45 * k)
             drawMode(a, in: pic, k: k)
             if selected {
                 Self.blue.setStroke()
@@ -278,26 +273,54 @@ final class BureauSettingsView: UIView {
             p.lineWidth = max(1, 0.5 * k)
             p.stroke()
 
-        case .slider(let value, let f):
-            let r = R(f), t = R(BureauSettings.track(f))
-            symbol("square.on.square.dashed", color: Self.grey, in: CGRect(x: r.minX, y: r.midY - 8 * k, width: 16 * k, height: 16 * k))
-            symbol("square.fill.on.square.fill", color: Self.grey, in: CGRect(x: r.maxX - 16 * k, y: r.midY - 8 * k, width: 16 * k, height: 16 * k))
+        case .slider(let what, let value, let f):
+            let r = R(f), t = R(BureauSettings.track(what, f))
+            if what == .glass {
+                symbol("square.on.square", color: Self.grey, in: CGRect(x: r.minX, y: r.midY - 7 * k, width: 15 * k, height: 14 * k))
+                symbol("square.fill.on.square.fill", color: Self.grey, in: CGRect(x: r.maxX - 15 * k, y: r.midY - 7 * k, width: 15 * k, height: 14 * k))
+            } else {
+                let small: [NSAttributedString.Key: Any] = [.font: font(11, .regular), .foregroundColor: Self.grey]
+                (DeskText.t("Small") as NSString).draw(at: CGPoint(x: t.minX, y: t.maxY + 7 * k), withAttributes: small)
+                let large = DeskText.t("Large") as NSString
+                large.draw(at: CGPoint(x: t.maxX - large.size(withAttributes: small).width, y: t.maxY + 7 * k), withAttributes: small)
+            }
             DeskPalette.chosen.setFill()
             UIBezierPath(roundedRect: t, cornerRadius: t.height / 2).fill()
             let x = t.minX + t.width * value
             Self.blue.setFill()
             UIBezierPath(roundedRect: CGRect(x: t.minX, y: t.minY, width: x - t.minX, height: t.height), cornerRadius: t.height / 2).fill()
-            let knob = CGRect(x: x - 11 * k, y: r.midY - 8 * k, width: 22 * k, height: 16 * k)
+            let knob = CGRect(x: min(max(x - 10 * k, t.minX), t.maxX - 20 * k), y: r.midY - 8 * k, width: 20 * k, height: 16 * k)
             let ctx = UIGraphicsGetCurrentContext()
             ctx?.saveGState()
             ctx?.setShadow(offset: CGSize(width: 0, height: 1 * k), blur: 3 * k, color: UIColor(white: 0, alpha: 0.25).cgColor)
             UIColor.white.setFill()
             UIBezierPath(roundedRect: knob, cornerRadius: knob.height / 2).fill()
             ctx?.restoreGState()
-            let small: [NSAttributedString.Key: Any] = [.font: font(10.5, .regular), .foregroundColor: Self.grey]
-            (DeskText.t("Clear") as NSString).draw(at: CGPoint(x: t.minX, y: r.maxY + 1 * k), withAttributes: small)
-            let tinted = DeskText.t("Tinted") as NSString
-            tinted.draw(at: CGPoint(x: t.maxX - tinted.size(withAttributes: small).width, y: r.maxY + 1 * k), withAttributes: small)
+
+        case .toggle(_, let on, let f):
+            DeskDraw.toggle(R(f), on: on, k: k)
+
+        case .bar(let parts, let f):
+            let r = R(f), ctx = UIGraphicsGetCurrentContext()
+            ctx?.saveGState()
+            UIBezierPath(roundedRect: r, cornerRadius: 5 * k).addClip()
+            DeskPalette.chosen.setFill()
+            UIBezierPath(rect: r).fill()
+            var x = r.minX
+            for p in parts {
+                p.color.setFill()
+                UIBezierPath(rect: CGRect(x: x, y: r.minY, width: r.width * p.share, height: r.height)).fill()
+                x += r.width * p.share + k
+            }
+            ctx?.restoreGState()
+            x = r.minX
+            let a: [NSAttributedString.Key: Any] = [.font: font(11, .regular), .foregroundColor: Self.grey]
+            for p in parts {
+                p.color.setFill()
+                UIBezierPath(ovalIn: CGRect(x: x, y: r.maxY + 13 * k, width: 8 * k, height: 8 * k)).fill()
+                (p.name as NSString).draw(at: CGPoint(x: x + 13 * k, y: r.maxY + 10 * k), withAttributes: a)
+                x += (p.name as NSString).size(withAttributes: a).width + 30 * k
+            }
 
         case .tile(let id, let name, let selected, let f):
             let r = R(f)

@@ -197,6 +197,34 @@ enum DeskTheme {
         return UIBlurEffect(style: g < 0.5 ? .systemUltraThinMaterial : .systemThinMaterial)
     }
 
+    /// The menus' glass: words are read on it, so never the clear one.
+    static func menuMaterial() -> UIVisualEffect {
+        if #available(iOS 26.0, *) {
+            let effect = UIGlassEffect(style: .regular)
+            effect.tintColor = (lightMode ? UIColor.white : UIColor(white: 0.13, alpha: 1)).withAlphaComponent(0.55)
+            return effect
+        }
+        return UIBlurEffect(style: .systemThickMaterial)
+    }
+
+    // The Dock, as Settings › Desktop & Dock has it.
+    static let dockSizeKey = "henge.dock.size", dockBouncesKey = "henge.dock.bounces", dockDotsKey = "henge.dock.dots"
+    static let dockSizes: ClosedRange<CGFloat> = 36...88
+    private static var dockSizeCache: CGFloat?
+    static var dockSize: CGFloat {
+        if let s = dockSizeCache { return s }
+        let s = min(max(CGFloat(UserDefaults.standard.object(forKey: dockSizeKey) as? Double ?? 56), dockSizes.lowerBound), dockSizes.upperBound)
+        dockSizeCache = s
+        return s
+    }
+    static func setDockSize(_ s: CGFloat) {
+        dockSizeCache = s
+        UserDefaults.standard.set(Double(s), forKey: dockSizeKey)
+        NotificationCenter.default.post(name: changed, object: nil)
+    }
+    static var dockBounces: Bool { UserDefaults.standard.object(forKey: dockBouncesKey) as? Bool ?? true }
+    static var dockDots: Bool { UserDefaults.standard.object(forKey: dockDotsKey) as? Bool ?? true }
+
     /// Rounds a view as the glass wants it (iOS 26: its corner configuration; before: its layer).
     static func round(_ v: UIView, _ radius: CGFloat) {
         if #available(iOS 26.0, *) {
@@ -256,12 +284,62 @@ enum DeskIcons {
         return image
     }
 
+    /// The name on the Mac's account, copied in with its picture (icones-mac.swift): never in this repository.
+    static let owner: String? = {
+        let url = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)[0].appendingPathComponent("desk-icons/account.txt")
+        let name = (try? String(contentsOf: url, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return name.isEmpty ? nil : name
+    }()
+
     /// The Mac's icon for a file or folder: its kind's, else a document's.
     static func item(_ url: URL, folder: Bool) -> UIImage? {
         if folder { return own("type-folder") }
         let ext = url.pathExtension.lowercased()
         if ext == "app" { return own("type-app") }
         return (ext.isEmpty ? nil : own("ext-\(ext)")) ?? own("type-generic")
+    }
+
+    /// An icon with the margin a Mac's has round its tile (100 of 1024 at each side) and its soft shadow. One drawn to
+    /// its edges, as the Store's was, looks a quarter larger than its neighbours in the Dock.
+    static func asMacIcon(_ image: UIImage) -> UIImage {
+        guard let cg = image.cgImage else { return image }
+        let n = 64
+        var px = [UInt8](repeating: 0, count: n * n * 4)
+        guard let ctx = CGContext(data: &px, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return image }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: n, height: n))
+        var low = n, high = -1
+        for x in 0..<n where (0..<n).contains(where: { px[($0 * n + x) * 4 + 3] > 128 }) { low = min(low, x); high = max(high, x) }
+        let wide = CGFloat(high - low + 1) / CGFloat(n)
+        guard high >= low, wide > 0.88 else { return image }
+        let side: CGFloat = 512, w = side * 824 / 1024 / wide
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).image { r in
+            r.cgContext.interpolationQuality = .high
+            r.cgContext.setShadow(offset: CGSize(width: 0, height: 5), blur: 10, color: UIColor(white: 0, alpha: 0.3).cgColor)
+            image.draw(in: CGRect(x: (side - w) / 2, y: (side - w) / 2, width: w, height: w))
+        }
+    }
+
+    /// An icon drawn once at the pixels it is shown at, halved step by step so that every pixel of it counts.
+    static func fit(_ image: UIImage, pixels: CGFloat, scale: CGFloat) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        var from = image, side = max(image.size.width, image.size.height) * image.scale
+        func drawn(_ d: CGFloat) -> UIImage {
+            let k = d / max(from.size.width, from.size.height, 1), w = from.size.width * k, h = from.size.height * k
+            return UIGraphicsImageRenderer(size: CGSize(width: d, height: d), format: format).image { r in
+                r.cgContext.interpolationQuality = .high
+                from.draw(in: CGRect(x: (d - w) / 2, y: (d - h) / 2, width: w, height: h))
+            }
+        }
+        while side / 2 > pixels * 1.2 {
+            side = (side / 2).rounded()
+            from = drawn(side)
+        }
+        let last = drawn(pixels)
+        return last.cgImage.map { UIImage(cgImage: $0, scale: scale, orientation: .up) } ?? last
     }
 
     /// A folder or a document when the Mac copied no icons in.
@@ -293,31 +371,38 @@ enum DeskPalette {
     private static func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> UIColor { UIColor(red: r, green: g, blue: b, alpha: 1) }
 
     /// Files' content.
-    static var window: UIColor { pick(.white, UIColor(white: 0.165, alpha: 1)) }
+    static var window: UIColor { pick(.white, UIColor(white: 0.133, alpha: 1)) }
     /// Settings' content, under its groups.
-    static var page: UIColor { pick(rgb(0.980, 0.980, 0.985), UIColor(white: 0.155, alpha: 1)) }
-    static var sidebar: UIColor { pick(rgb(0.925, 0.933, 0.953), rgb(0.200, 0.200, 0.212)) }
-    static var sidebarEdge: UIColor { pick(rgb(0.851, 0.858, 0.877), UIColor(white: 0.07, alpha: 1)) }
+    static var page: UIColor { pick(rgb(0.980, 0.980, 0.985), UIColor(white: 0.133, alpha: 1)) }
+    static var sidebar: UIColor { pick(rgb(0.937, 0.937, 0.941), UIColor(white: 0.153, alpha: 1)) }
+    /// The toolbar over the content.
+    static var toolbar: UIColor { pick(.white, UIColor(white: 0.165, alpha: 1)) }
+    /// The system's blue.
+    static var accent: UIColor { pick(rgb(0, 0.478, 1), rgb(0.188, 0.463, 0.949)) }
+    static var sidebarEdge: UIColor { pick(rgb(0.851, 0.855, 0.863), UIColor(white: 0.255, alpha: 1)) }
     static var group: UIColor { pick(rgb(0.945, 0.945, 0.952), UIColor(white: 0.205, alpha: 1)) }
-    static var line: UIColor { pick(rgb(0.875, 0.875, 0.886), UIColor(white: 0.285, alpha: 1)) }
-    static var hairline: UIColor { pick(rgb(0.925, 0.925, 0.941), UIColor(white: 0.255, alpha: 1)) }
+    static var line: UIColor { pick(rgb(0.890, 0.890, 0.898), UIColor(white: 0.205, alpha: 1)) }
+    static var hairline: UIColor { pick(rgb(0.910, 0.910, 0.918), UIColor(white: 0.190, alpha: 1)) }
     static var well: UIColor { pick(rgb(0.949, 0.949, 0.961), UIColor(white: 0.255, alpha: 1)) }
     /// A button's face, the view switcher's chosen half.
     static var control: UIColor { pick(.white, UIColor(white: 0.36, alpha: 1)) }
     static var stripe: UIColor { pick(rgb(0.965, 0.965, 0.973), UIColor(white: 0.19, alpha: 1)) }
     static var ink: UIColor { pick(UIColor(white: 0.11, alpha: 1), UIColor(white: 0.93, alpha: 1)) }
     static var grey: UIColor { pick(UIColor(white: 0.45, alpha: 1), UIColor(white: 0.62, alpha: 1)) }
-    static var chosen: UIColor { pick(UIColor(white: 0, alpha: 0.08), UIColor(white: 1, alpha: 0.11)) }
-    static var titleBar: UIColor { pick(rgb(0.945, 0.949, 0.961), UIColor(white: 0.215, alpha: 1)) }
-    static var titleLine: UIColor { pick(rgb(0.886, 0.890, 0.906), UIColor(white: 0.08, alpha: 1)) }
+    static var chosen: UIColor { pick(UIColor(white: 0, alpha: 0.08), UIColor(white: 1, alpha: 0.13)) }
+    static var titleBar: UIColor { pick(.white, UIColor(white: 0.165, alpha: 1)) }
+    static var titleLine: UIColor { pick(rgb(0.898, 0.898, 0.906), UIColor(white: 0.19, alpha: 1)) }
     static func title(active: Bool) -> UIColor {
         active ? pick(UIColor(white: 0.2, alpha: 1), UIColor(white: 0.88, alpha: 1))
                : pick(UIColor(white: 0.43, alpha: 1), UIColor(white: 0.52, alpha: 1))
     }
+    /// A toolbar's capsule: its glass and its rim.
+    static var capsule: UIColor { pick(.white, UIColor(white: 0.180, alpha: 1)) }
+    static var capsuleRim: UIColor { pick(UIColor(white: 0, alpha: 0.08), UIColor(white: 1, alpha: 0.12)) }
     static var border: UIColor { pick(UIColor(white: 0, alpha: 0.22), UIColor(white: 1, alpha: 0.16)) }
     /// Settings, as System Settings: a white pane with light grey groups, a warm grey sidebar.
-    static var settingsPage: UIColor { pick(.white, UIColor(white: 0.135, alpha: 1)) }
-    static var settingsGroup: UIColor { pick(rgb(0.961, 0.961, 0.961), UIColor(white: 0.19, alpha: 1)) }
-    static var settingsSidebar: UIColor { pick(rgb(0.937, 0.933, 0.929), rgb(0.188, 0.186, 0.19)) }
-    static var searchField: UIColor { pick(UIColor(white: 0, alpha: 0.055), UIColor(white: 1, alpha: 0.08)) }
+    static var settingsPage: UIColor { window }
+    static var settingsGroup: UIColor { pick(rgb(0.961, 0.961, 0.961), UIColor(white: 0.157, alpha: 1)) }
+    static var settingsSidebar: UIColor { pick(rgb(0.937, 0.933, 0.929), rgb(0.157, 0.153, 0.145)) }
+    static var searchField: UIColor { pick(UIColor(white: 0, alpha: 0.055), UIColor(white: 1, alpha: 0.12)) }
 }

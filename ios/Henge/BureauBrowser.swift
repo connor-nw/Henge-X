@@ -177,14 +177,14 @@ final class BureauBrowser: NSObject {
 
     func layout(_ size: CGSize) -> Layout {
         var l = Layout()
-        let t = barHeight, h: CGFloat = 30, y = ((t - h) / 2).rounded()
+        let t = barHeight, h: CGFloat = 36, y = ((t - h) / 2).rounded()
         if app != nil {
             // An app's title bar: only a way back, when the page has one.
-            if current?.webView?.canGoBack == true { l.back = CGRect(x: 72, y: 2, width: 26, height: t - 4) }
+            if current?.webView?.canGoBack == true { l.back = CGRect(x: 80, y: 2, width: 26, height: t - 4) }
         } else {
-            l.sidebar = CGRect(x: 84, y: y, width: 46, height: h)
-            l.back = CGRect(x: l.sidebar.maxX + 8, y: y, width: 34, height: h)
-            l.forward = CGRect(x: l.back.maxX, y: y, width: 34, height: h)
+            l.sidebar = CGRect(x: 97, y: y, width: 50, height: h)
+            l.back = CGRect(x: l.sidebar.maxX + 8, y: y, width: 36, height: h)
+            l.forward = CGRect(x: l.back.maxX, y: y, width: 36, height: h)
             l.leftGroup = l.back.union(l.forward)
             let right = CGRect(x: size.width - 12 - 4 * 34 - 8, y: y, width: 4 * 34 + 8, height: h)
             l.rightGroup = right
@@ -793,7 +793,14 @@ final class BureauBrowser: NSObject {
     /// How large the page's view is drawn: laid out in a larger view and scaled down where the desk itself is (the
     /// folded phone draws it at half), so a site has the width it has on a Mac. Never under 70 %, where text can't be
     /// read. WebKit's own pageZoom keeps the narrow layout on iOS: the page filled 70 % of its window (25/12/2026).
-    var pageScale: CGFloat { min(max(k, 0.7), 1) * zoom }
+    /// On an external display, 1x to iOS, the page has the width it has on a Mac too, and is drawn at two pixels per
+    /// point (BureauWebView.sharpen), as on a Mac's screen: at one, its text and pictures came out in steps on the 4K
+    /// display (2026-12-27).
+    var pageScale: CGFloat { (sharp ? max(fold, 0.7) : min(max(fold, 0.7), 1)) / fold * zoom }
+    /// What the desk is scaled by on its screen (the view sets it).
+    var fold: CGFloat = 1
+    /// The pages are drawn at twice the display's points (the view says so).
+    var sharp = false
 
     private func zoom(by f: CGFloat) { zoom(to: zoom * f) }
     private func zoom(to z: CGFloat) {
@@ -1117,6 +1124,11 @@ extension BureauBrowser: WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate 
         BureauBrowserStore.shared.fetchIcon(for: url, from: webView) { [weak self] in self?.onChange?() }
         t.loading = false
         onChange?()
+        if sharp {
+            webView.evaluateJavaScript("devicePixelRatio+' pixels per point, '+innerWidth+' points wide'") { said, _ in
+                MainActor.assumeIsolated { Self.log("the page on the display: \(said as? String ?? "no answer")") }
+            }
+        }
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -1218,6 +1230,21 @@ extension BureauBrowser: WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate 
 /// types into for the desk's keys.
 final class BureauWebView: WKWebView {
     weak var browser: BureauBrowser?
+
+    /// Drawn at `scale` pixels per point of the page instead of the display's, which the site is told too
+    /// (devicePixelRatio): WebKit's own setting for it. False when this iOS has none.
+    func sharpen(_ scale: CGFloat) -> Bool {
+        let set = NSSelectorFromString("_setOverrideDeviceScaleFactor:")
+        guard responds(to: set), let imp = method(for: set) else { return false }
+        if asked != scale {
+            asked = scale
+            typealias Setter = @convention(c) (AnyObject, Selector, CGFloat) -> Void
+            unsafeBitCast(imp, to: Setter.self)(self, set, scale)
+            BureauBrowser.log("pages drawn at \(scale)x")
+        }
+        return true
+    }
+    private var asked: CGFloat = 0
 
     /// WebKit's own text input while a field of the page has the keyboard: what the phone's keyboard types into.
     var textInput: UIKeyInput? {

@@ -9,9 +9,39 @@ import UIKit
 @MainActor
 final class BureauStore {
     static let toolbarHeight: CGFloat = 52
-    static let pad: CGFloat = 22
-    static let cardHeight: CGFloat = 84
-    static let gap: CGFloat = 12
+    // The App Store's, measured on a Mac (2026-12-27): a sidebar of 214 points with its search field and its sections,
+    // a large title, then the apps in rows with a line between them.
+    static let sidebarWidth: CGFloat = 214
+    static let pad: CGFloat = 36
+    static let cardHeight: CGFloat = 78
+    static let gap: CGFloat = 28
+    static let search = CGRect(x: 10, y: 58, width: sidebarWidth - 21, height: 28)
+
+    /// The sidebar's sections.
+    enum Section: CaseIterable {
+        case discover, apps, games, updates
+        var title: String {
+            switch self {
+            case .discover: return DeskText.t("Discover")
+            case .apps: return DeskText.t("Apps")
+            case .games: return DeskText.t("Games")
+            case .updates: return DeskText.t("Updates")
+            }
+        }
+        var symbol: String {
+            switch self {
+            case .discover: return "star"
+            case .apps: return "square.grid.2x2"
+            case .games: return "gamecontroller"
+            case .updates: return "square.and.arrow.down"
+            }
+        }
+        var row: CGRect {
+            let i = CGFloat(Section.allCases.firstIndex(of: self) ?? 0)
+            return CGRect(x: 10, y: 103 + i * 37, width: BureauStore.sidebarWidth - 21, height: 36)
+        }
+    }
+    private(set) var section = Section.discover
 
     enum Button {
         case get, open, update, retry
@@ -21,6 +51,7 @@ final class BureauStore {
 
     /// What the window shows, in its points from its top left before scrolling.
     enum Item {
+        case title(String, CGRect)
         case status(String, dot: UIColor?, CGRect)
         case card(index: Int, name: String, detail: String, warning: Bool, icon: UIImage?, button: Button, frame: CGRect)
         case note(String, CGRect)
@@ -40,12 +71,9 @@ final class BureauStore {
         StoreClient.shared.onChange = { [weak self] in self?.onChange?() }
     }
 
-    static func searchField(width: CGFloat) -> CGRect {
-        CGRect(x: width - 16 - 210, y: 12, width: 210, height: 28)
-    }
 
     static func buttonFrame(in card: CGRect) -> CGRect {
-        CGRect(x: card.maxX - 16 - 96, y: card.midY - 14, width: 96, height: 28)
+        CGRect(x: card.maxX - 78, y: card.midY - 13, width: 78, height: 26)
     }
 
     /// The stop button beside a download's bar.
@@ -57,14 +85,21 @@ final class BureauStore {
     private var shown: [(index: Int, item: StoreClient.Item)] {
         let q = query.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
         return client.items.enumerated().filter { _, i in
-            q.isEmpty || i.name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).contains(q)
+            if !q.isEmpty { return i.name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).contains(q) }
+            switch section {
+            case .discover: return true
+            case .apps: return !i.isGame
+            case .games: return i.isGame
+            case .updates: return client.installed(i) && client.outdated(i)
+            }
         }.map { (index: $0.offset, item: $0.element) }
     }
 
     func items(size: CGSize) -> [Item] {
-        let x = Self.pad, w = max(size.width - 2 * Self.pad, 240)
-        var y = Self.toolbarHeight + 16
-        var out: [Item] = []
+        let x = Self.sidebarWidth + Self.pad, w = max(size.width - x - Self.pad, 240)
+        var y: CGFloat = 58
+        var out: [Item] = [.title(query.isEmpty ? section.title : "« " + query + " »", CGRect(x: x, y: y, width: w, height: 38))]
+        y += 48
         let green = UIColor(red: 0.20, green: 0.78, blue: 0.35, alpha: 1)
 
         // Where the apps come from, and changing it.
@@ -89,14 +124,14 @@ final class BureauStore {
                                dot: UIColor.systemOrange, line))
             out.append(.action(change, pill: false, link))
         }
-        y += 34
+        y += 30
 
-        let columns = w >= 560 ? 2 : 1
+        let columns = w >= 520 ? 2 : 1
         let cw = (w - CGFloat(columns - 1) * Self.gap) / CGFloat(columns)
         let list = shown
         for (n, entry) in list.enumerated() {
             let item = entry.item
-            let f = CGRect(x: x + CGFloat(n % columns) * (cw + Self.gap), y: y + CGFloat(n / columns) * (Self.cardHeight + Self.gap),
+            let f = CGRect(x: x + CGFloat(n % columns) * (cw + Self.gap), y: y + CGFloat(n / columns) * Self.cardHeight,
                            width: cw, height: Self.cardHeight)
             let button: Button
             let kind = DeskText.t(item.isGame ? "Game" : "App")
@@ -131,7 +166,11 @@ final class BureauStore {
             out.append(.card(index: entry.index, name: item.name, detail: detail, warning: warning, icon: client.icons[item.id],
                              button: button, frame: f))
         }
-        if !list.isEmpty { y += CGFloat((list.count + columns - 1) / columns) * (Self.cardHeight + Self.gap) - Self.gap }
+        if !list.isEmpty { y += CGFloat((list.count + columns - 1) / columns) * Self.cardHeight }
+        if case .found = client.source, list.isEmpty, !client.items.isEmpty {
+            out.append(.status(DeskText.t(section == .updates && query.isEmpty ? "store.uptodate" : "store.none"), dot: nil, CGRect(x: x, y: y, width: w, height: 20)))
+            y += 20
+        }
         if case .found = client.source, client.items.isEmpty {
             out.append(.status(DeskText.t("store.empty"), dot: nil, CGRect(x: x, y: y, width: w, height: 20)))
             y += 20
@@ -155,7 +194,17 @@ final class BureauStore {
 
     /// A press in the window, from its top left (desk points): a card's button, or choosing the folder.
     func mouse(_ type: Int32, at p: CGPoint, size: CGSize) {
-        guard type == 1, p.y > Self.toolbarHeight else { return }
+        guard type == 1 else { return }
+        if p.x < Self.sidebarWidth {
+            if let s = Section.allCases.first(where: { $0.row.contains(p) }) {
+                section = s
+                query = ""
+                scroll = 0
+                onChange?()
+            }
+            return
+        }
+        guard p.y > Self.toolbarHeight else { return }
         let c = CGPoint(x: p.x, y: p.y + scroll)
         for case .action(_, _, let f) in items(size: size) where f.insetBy(dx: -6, dy: -6).contains(c) {
             client.chooseFolder()
@@ -207,7 +256,7 @@ final class BureauStore {
 /// The Store's window, drawn: its toolbar (title, search field) and the cards.
 final class BureauStoreView: UIView {
     private var store: BureauStore { BureauHub.shared.store }
-    private static let blue = UIColor(red: 0.039, green: 0.518, blue: 1.0, alpha: 1)
+    private static var blue: UIColor { DeskPalette.accent }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -235,12 +284,16 @@ final class BureauStoreView: UIView {
         DeskPalette.settingsPage.setFill()
         UIRectFill(bounds)
 
-        // The cards, scrolled, under the toolbar.
+        ctx?.interpolationQuality = .high
+        // The apps, scrolled.
         ctx?.saveGState()
-        UIRectClip(CGRect(x: 0, y: BureauStore.toolbarHeight * k, width: bounds.width, height: bounds.height))
+        UIRectClip(CGRect(x: BureauStore.sidebarWidth * k, y: 0, width: bounds.width, height: bounds.height))
         ctx?.translateBy(x: 0, y: -s.scroll * k)
         for item in s.items(size: size) {
             switch item {
+            case .title(let text, let f):
+                (text as NSString).draw(at: R(f).origin, withAttributes: [.font: font(28, .bold), .foregroundColor: ink])
+
             case .status(let text, let dot, let f):
                 let r = R(f)
                 var x = r.minX
@@ -253,26 +306,22 @@ final class BureauStoreView: UIView {
 
             case .card(_, let name, let detail, let warning, let icon, let button, let f):
                 let r = R(f)
-                DeskPalette.settingsGroup.setFill()
-                UIBezierPath(roundedRect: r, cornerRadius: 14 * k).fill()
-                let pic = CGRect(x: r.minX + 14 * k, y: r.midY - 29 * k, width: 58 * k, height: 58 * k)
-                if let icon {
-                    ctx?.saveGState()
-                    UIBezierPath(roundedRect: pic, cornerRadius: 13 * k).addClip()
-                    icon.draw(in: pic)
-                    ctx?.restoreGState()
-                } else {
-                    UIColor(white: 0.5, alpha: 0.25).setFill()
-                    UIBezierPath(roundedRect: pic, cornerRadius: 13 * k).fill()
+                // The icon has a Mac's margin of its own (DeskIcons.asMacIcon).
+                let pic = CGRect(x: r.minX - 6 * k, y: r.midY - 33 * k, width: 66 * k, height: 66 * k)
+                if let icon { DeskIcons.asMacIcon(icon).draw(in: pic) } else {
+                    DeskPalette.chosen.setFill()
+                    UIBezierPath(roundedRect: pic.insetBy(dx: 6.5 * k, dy: 6.5 * k), cornerRadius: 12 * k).fill()
                 }
+                DeskPalette.line.setFill()
+                UIBezierPath(rect: CGRect(x: pic.maxX + 8 * k, y: r.maxY - max(0.5, 0.5 * k), width: r.maxX - pic.maxX - 8 * k, height: max(0.5, 0.5 * k))).fill()
                 let b = R(BureauStore.buttonFrame(in: f))
                 var stop: CGFloat = 0
                 if case .progress = button { stop = 28 * k }  // room for the stop button
-                let textX = pic.maxX + 14 * k, textW = max(b.minX - 10 * k - stop - textX, 40 * k)
+                let textX = pic.maxX + 8 * k, textW = max(b.minX - 10 * k - stop - textX, 40 * k)
                 let para = NSMutableParagraphStyle()
                 para.lineBreakMode = .byTruncatingTail
                 (name as NSString).draw(in: CGRect(x: textX, y: r.midY - 19 * k, width: textW, height: 20 * k),
-                                        withAttributes: [.font: font(15, .semibold), .foregroundColor: ink, .paragraphStyle: para])
+                                        withAttributes: [.font: font(14, .medium), .foregroundColor: ink, .paragraphStyle: para])
                 (detail as NSString).draw(in: CGRect(x: textX, y: r.midY + 3 * k, width: textW, height: 18 * k),
                                           withAttributes: [.font: font(12, .regular), .paragraphStyle: para,
                                                            .foregroundColor: warning ? UIColor.systemRed : grey])
@@ -298,41 +347,52 @@ final class BureauStoreView: UIView {
         }
         ctx?.restoreGState()
 
-        // The toolbar: the title after the traffic lights, the search field at the right, a hairline under.
-        DeskPalette.settingsPage.setFill()
-        UIRectFill(CGRect(x: 0, y: 0, width: bounds.width, height: BureauStore.toolbarHeight * k))
-        DeskPalette.line.setFill()
-        UIRectFill(CGRect(x: 0, y: BureauStore.toolbarHeight * k - max(1, 0.5 * k), width: bounds.width, height: max(1, 0.5 * k)))
-        let title = DeskText.t("Store") as NSString
-        let ta: [NSAttributedString.Key: Any] = [.font: font(15, .semibold), .foregroundColor: ink]
-        title.draw(at: CGPoint(x: 92 * k, y: (BureauStore.toolbarHeight * k - title.size(withAttributes: ta).height) / 2), withAttributes: ta)
-        let field = R(BureauStore.searchField(width: size.width))
-        DeskPalette.searchField.setFill()
-        UIBezierPath(roundedRect: field, cornerRadius: field.height / 2).fill()
-        if let glass = UIImage(systemName: "magnifyingglass", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12 * k, weight: .medium))?
-            .withTintColor(grey, renderingMode: .alwaysOriginal) {
-            glass.draw(at: CGPoint(x: field.minX + 9 * k, y: field.midY - glass.size.height / 2))
+        // The sidebar: the search field, the sections, the account.
+        let side = BureauStore.sidebarWidth * k, thin = max(0.5, 0.5 * k)
+        DeskPalette.settingsSidebar.setFill()
+        UIRectFill(CGRect(x: 0, y: 0, width: side, height: bounds.height))
+        DeskPalette.sidebarEdge.setFill()
+        UIRectFill(CGRect(x: side - thin, y: 0, width: thin, height: bounds.height))
+        DeskDraw.search(R(BureauStore.search), text: s.query, editing: false, k: k)
+        for section in BureauStore.Section.allCases {
+            let r = R(section.row), here = section == s.section && s.query.isEmpty
+            if here {
+                DeskPalette.chosen.setFill()
+                UIBezierPath(roundedRect: r, cornerRadius: 9 * k).fill()
+            }
+            DeskDraw.symbol(section.symbol, 15 * k, .regular, ink.withAlphaComponent(0.85), at: CGPoint(x: r.minX + 19 * k, y: r.midY))
+            let f = font(14, here ? .semibold : .regular)
+            (section.title as NSString).draw(at: CGPoint(x: r.minX + 37 * k, y: r.midY - f.lineHeight / 2), withAttributes: [.font: f, .foregroundColor: ink])
         }
-        let typed = !s.query.isEmpty
-        ((typed ? s.query : DeskText.t("Search")) as NSString).draw(
-            at: CGPoint(x: field.minX + 28 * k, y: field.midY - 8.5 * k),
-            withAttributes: [.font: font(13, .regular), .foregroundColor: typed ? ink : grey])
+        if let owner = DeskIcons.owner {
+            let pic = CGRect(x: 17 * k, y: bounds.height - 52 * k, width: 35 * k, height: 35 * k)
+            if let icon = DeskIcons.own("account") {
+                ctx?.saveGState()
+                UIBezierPath(ovalIn: pic).addClip()
+                icon.draw(in: pic)
+                ctx?.restoreGState()
+            }
+            let f = font(13, .semibold)
+            (owner as NSString).draw(at: CGPoint(x: pic.maxX + 8 * k, y: pic.midY - f.lineHeight / 2), withAttributes: [.font: f, .foregroundColor: ink])
+        }
     }
 
     private func drawButton(_ button: BureauStore.Button, in b: CGRect, k: CGFloat, font: (CGFloat, UIFont.Weight) -> UIFont) {
         func pill(_ title: String, fill: UIColor, text: UIColor) {
             fill.setFill()
             UIBezierPath(roundedRect: b, cornerRadius: b.height / 2).fill()
-            let a: [NSAttributedString.Key: Any] = [.font: font(13, .semibold), .foregroundColor: text]
+            var a: [NSAttributedString.Key: Any] = [.font: font(12.5, .bold), .foregroundColor: text]
+            if (title as NSString).size(withAttributes: a).width > b.width - 12 * k { a[.font] = font(10.5, .bold) }
             let sz = (title as NSString).size(withAttributes: a)
             (title as NSString).draw(at: CGPoint(x: b.midX - sz.width / 2, y: b.midY - sz.height / 2), withAttributes: a)
         }
-        let soft = Self.blue.withAlphaComponent(DeskPalette.dark ? 0.28 : 0.12)
+        // The App Store's: a light capsule with the system's blue in it.
+        let soft = DeskPalette.dark ? UIColor(white: 0.95, alpha: 1) : UIColor(red: 0.925, green: 0.925, blue: 0.937, alpha: 1)
         switch button {
         case .get: pill(DeskText.t("Get"), fill: soft, text: Self.blue)
         case .update: pill(DeskText.t("Update"), fill: soft, text: Self.blue)
         case .retry: pill(DeskText.t("Try Again"), fill: soft, text: Self.blue)
-        case .open: pill(DeskText.t("Open"), fill: DeskPalette.chosen, text: DeskPalette.ink)
+        case .open: pill(DeskText.t("Open"), fill: soft, text: Self.blue)
         case .progress(let fraction, let text):
             let s = BureauStore.stopFrame(beside: CGRect(x: b.minX / k, y: b.minY / k, width: b.width / k, height: b.height / k))
             if let stop = UIImage(systemName: "xmark.circle.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 17 * k))?

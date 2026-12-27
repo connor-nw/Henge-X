@@ -10,65 +10,86 @@ import UIKit
 @MainActor
 final class BureauSettings {
     enum Page: Int, CaseIterable {
-        case general, appearance, wallpaper, apps, passwords, jit, memory, log
-        /// General's sub-panes.
-        case about, language
+        case wifi, battery, general, appearance, dock, wallpaper, displays, apps, passwords
+        /// General's sub-panes: a Mac's, then what is Zereth's own.
+        case about, storage, language, jit, memory, log
 
-        static let sidebar: [[Page]] = [[.general, .appearance, .wallpaper], [.apps, .passwords, .jit], [.memory, .log]]
+        static let sidebar: [[Page]] = [[.wifi, .battery], [.general, .appearance, .dock, .displays, .wallpaper], [.apps, .passwords]]
 
         var title: String {
             switch self {
+            case .wifi: return "Wi-Fi"
+            case .battery: return DeskText.t("Battery")
             case .general: return DeskText.t("General")
             case .appearance: return DeskText.t("Appearance")
+            case .dock: return DeskText.t("Desktop & Dock")
             case .wallpaper: return DeskText.t("Wallpaper")
+            case .displays: return DeskText.t("Displays")
             case .apps: return DeskText.t("Apps")
             case .passwords: return DeskText.t("Passwords")
+            case .about: return DeskText.t("About")
+            case .storage: return DeskText.t("Storage")
+            case .language: return DeskText.t("Language & Region")
             case .jit: return DeskText.t("JIT")
             case .memory: return DeskText.t("Memory")
             case .log: return DeskText.t("Log")
-            case .about: return DeskText.t("About")
-            case .language: return DeskText.t("Language & Region")
             }
         }
 
         /// The sidebar's pane a sub-pane belongs to.
-        var parent: Page { self == .about || self == .language ? .general : self }
+        var parent: Page { [.about, .storage, .language, .jit, .memory, .log].contains(self) ? .general : self }
 
-        /// Its icon: the Mac's own pane's that looks the part, else a symbol on a coloured rounded square.
+        /// Its icon: the Mac's own pane's (icones-mac.sh), else a symbol on a coloured tile.
         var pane: String {
             switch self {
+            case .wifi: return "pane-wifi"
+            case .battery: return "pane-energy" // a Mac has no file for it: drawn
             case .general: return "pane-general"
             case .appearance: return "pane-appearance"
+            case .dock: return "pane-desktop"
             case .wallpaper: return "pane-wallpaper"
-            case .apps: return "pane-desktop"
+            case .displays: return "pane-displays"
+            case .apps: return "pane-apps"
             case .passwords: return "pane-passwords"
-            case .jit: return "pane-vpn"
-            case .memory: return "pane-storage"
-            case .log: return "pane-list"
             case .about: return "pane-about"
+            case .storage: return "pane-storage"
             case .language: return "pane-language"
+            case .jit: return "pane-vpn"
+            case .memory: return "pane-memory"
+            case .log: return "pane-list"
             }
         }
 
         var symbol: (name: String, color: UIColor) {
+            let grey = UIColor(red: 0.55, green: 0.56, blue: 0.60, alpha: 1), blue = UIColor(red: 0.20, green: 0.48, blue: 0.96, alpha: 1)
+            let black = UIColor(white: 0.12, alpha: 1)
             switch self {
-            case .general: return ("gearshape.fill", UIColor(red: 0.55, green: 0.56, blue: 0.60, alpha: 1))
-            case .appearance: return ("circle.lefthalf.filled", UIColor(white: 0.12, alpha: 1))
-            case .wallpaper: return ("photo.fill", UIColor(red: 0.20, green: 0.62, blue: 0.96, alpha: 1))
-            case .apps: return ("dock.rectangle", UIColor(white: 0.12, alpha: 1))
-            case .passwords: return ("key.fill", UIColor(red: 0.55, green: 0.56, blue: 0.60, alpha: 1))
-            case .jit: return ("network", UIColor(red: 0.20, green: 0.48, blue: 0.96, alpha: 1))
-            case .memory: return ("internaldrive.fill", UIColor(red: 0.55, green: 0.56, blue: 0.60, alpha: 1))
-            case .log: return ("list.bullet", UIColor(red: 0.55, green: 0.56, blue: 0.60, alpha: 1))
-            case .about: return ("laptopcomputer", UIColor(red: 0.55, green: 0.56, blue: 0.60, alpha: 1))
-            case .language: return ("globe", UIColor(red: 0.20, green: 0.48, blue: 0.96, alpha: 1))
+            case .wifi: return ("wifi", blue)
+            case .battery: return ("battery.100percent", UIColor(red: 0.20, green: 0.78, blue: 0.35, alpha: 1))
+            case .general: return ("gearshape.fill", grey)
+            case .appearance: return ("circle.lefthalf.filled", black)
+            case .dock: return ("dock.rectangle", black)
+            case .wallpaper: return ("photo.fill", UIColor(red: 0.20, green: 0.72, blue: 0.88, alpha: 1))
+            case .displays: return ("sun.max.fill", blue)
+            case .apps: return ("square.grid.3x3.fill", grey)
+            case .passwords: return ("key.fill", grey)
+            case .about: return ("laptopcomputer", grey)
+            case .storage: return ("internaldrive.fill", grey)
+            case .language: return ("globe", blue)
+            case .jit: return ("network", blue)
+            case .memory: return ("memorychip", grey)
+            case .log: return ("list.bullet", grey)
             }
         }
     }
 
+    /// What a slider sets, and what a switch turns on.
+    enum Slide { case glass, dockSize }
+    enum Switch { case bounces, dots }
+
     enum Action {
         case page(Page), back, forward
-        case language(String), appearance(DeskTheme.Appearance), glass
+        case language(String), appearance(DeskTheme.Appearance), slide(Slide), flip(Switch), phone
         case wallpaper(String), addPhoto
         case selectApp(Int), addApp, removeApp
         case setUpJIT, shareLog, deletePasswords
@@ -84,7 +105,10 @@ final class BureauSettings {
         case button(String, CGRect)
         case mode(DeskTheme.Appearance, selected: Bool, frame: CGRect)
         case glassPreview(CGRect)
-        case slider(value: CGFloat, frame: CGRect)
+        case slider(Slide, value: CGFloat, frame: CGRect)
+        case toggle(Switch, on: Bool, frame: CGRect)
+        /// A volume's bar: each part's share and colour.
+        case bar([(share: CGFloat, color: UIColor, name: String)], CGRect)
         case tile(id: String, name: String, selected: Bool, frame: CGRect)
         case addTile(String, CGRect)
         case current(id: String, name: String, note: String?, frame: CGRect)
@@ -92,11 +116,13 @@ final class BureauSettings {
         case footnote(String, CGRect)
     }
 
-    static let sidebarWidth: CGFloat = 250
+    // Measured on a Mac (2026-12-27): the sidebar 271 points wide, the search field under the traffic lights, then the
+    // account; rows of 32; the pane's groups 20 points in, 12 under the toolbar, corners of 12.
+    static let sidebarWidth: CGFloat = 271
     static let toolbarHeight: CGFloat = 52
-    static let search = CGRect(x: 10, y: 46, width: sidebarWidth - 20, height: 28)
-    static let account = CGRect(x: 10, y: 82, width: sidebarWidth - 20, height: 50)
-    static let sidebarTop: CGFloat = 146
+    static let search = CGRect(x: 10, y: 61, width: sidebarWidth - 21, height: 28)
+    static let account = CGRect(x: 10, y: 98, width: sidebarWidth - 21, height: 46)
+    static let sidebarTop: CGFloat = 158
     static let sidebarRow: CGFloat = 32
     static let pad: CGFloat = 20
 
@@ -107,7 +133,7 @@ final class BureauSettings {
     /// The pane's height as last laid out, to scroll it no further.
     private var contentHeight: CGFloat = 0
     private(set) var selectedApp: Int?
-    private var sliding: CGRect?
+    private var sliding: (Slide, CGRect)?
     /// The button that deletes the passwords' copy was pressed once: it says so, and the next press does it.
     private var deletingPasswords = false
     private var appIcons: [URL: UIImage] = [:]
@@ -152,16 +178,16 @@ final class BureauSettings {
             }
             guard !kept.isEmpty else { continue }
             for p in kept {
-                out.append((page: p, frame: CGRect(x: 10, y: y, width: Self.sidebarWidth - 20, height: Self.sidebarRow)))
+                out.append((page: p, frame: CGRect(x: 10, y: y, width: Self.sidebarWidth - 21, height: Self.sidebarRow)))
                 y += Self.sidebarRow
             }
-            y += 12
+            y += 13
         }
         return out
     }
 
-    static func backButton() -> CGRect { CGRect(x: sidebarWidth + 10, y: 9, width: 36, height: 34) }
-    static func forwardButton() -> CGRect { CGRect(x: sidebarWidth + 46, y: 9, width: 36, height: 34) }
+    static func backButton() -> CGRect { CGRect(x: sidebarWidth + 8, y: 8, width: 36, height: 36) }
+    static func forwardButton() -> CGRect { CGRect(x: sidebarWidth + 44, y: 8, width: 36, height: 36) }
 
     private static func textHeight(_ text: String, size: CGFloat, width: CGFloat) -> CGFloat {
         ceil((text as NSString).boundingRect(with: CGSize(width: width, height: .greatestFiniteMagnitude),
@@ -174,7 +200,7 @@ final class BureauSettings {
     /// The pane's items for a window of this size (y from the window's top, before scrolling).
     func items(size: CGSize) -> [Item] {
         let x = Self.sidebarWidth + Self.pad, w = max(size.width - x - Self.pad, 200)
-        var y = Self.toolbarHeight + 10
+        var y = Self.toolbarHeight + 12
         var out: [Item] = []
 
         func footnote(_ text: String) {
@@ -183,10 +209,11 @@ final class BureauSettings {
             y += h + 16
         }
         func section(_ text: String) {
-            out.append(.section(text, CGRect(x: x + 4, y: y, width: w, height: 20)))
-            y += 26
+            out.append(.section(text, CGRect(x: x + 10, y: y + 4, width: w, height: 20)))
+            y += 30
         }
-        func rows(_ list: [Row], height: CGFloat = 44) {
+        func rows(_ list: [Row]) {
+            let height: CGFloat = list.contains { $0.pane != nil } ? 49 : 40
             let box = CGRect(x: x, y: y, width: w, height: CGFloat(max(list.count, 1)) * height)
             out.append(.group(box))
             for (i, r) in list.enumerated() {
@@ -194,19 +221,88 @@ final class BureauSettings {
                                 chevron: r.chevron, separator: i < list.count - 1,
                                 frame: CGRect(x: x, y: y + CGFloat(i) * height, width: w, height: height)))
             }
-            y += box.height + 12
+            y += box.height + 10
         }
+        /// Rows with a switch each.
+        func toggles(_ list: [(String, Switch, Bool)]) {
+            let box = CGRect(x: x, y: y, width: w, height: CGFloat(list.count) * 40)
+            out.append(.group(box))
+            for (i, r) in list.enumerated() {
+                let f = CGRect(x: x, y: y + CGFloat(i) * 40, width: w, height: 40)
+                out.append(.row(label: r.0, value: nil, icon: nil, pane: nil, checked: false, selected: false, chevron: false,
+                                separator: i < list.count - 1, frame: f))
+                out.append(.toggle(r.1, on: r.2, frame: CGRect(x: f.maxX - 10 - 36, y: f.midY - 8, width: 36, height: 16)))
+            }
+            y += box.height + 10
+        }
+        func row(_ label: String, _ value: String?) -> Row { (label: label, value: value, pane: nil, checked: false, chevron: false) }
 
         switch page {
+        case .wifi:
+            rows([row("Wi-Fi", DeskText.t(DeskTheme.network.wifi ? "Connected" : "Not Connected"))])
+            out.append(.button(DeskText.t("iPhone Settings…"), CGRect(x: x + w - 190, y: y, width: 190, height: 28)))
+            y += 40
+            footnote(DeskText.t("wifi.footnote"))
+
+        case .battery:
+            let level = UIDevice.current.batteryLevel, state = UIDevice.current.batteryState
+            let power = state == .charging ? "Charging" : state == .full ? "Charged" : "On battery"
+            rows([row(DeskText.t("Battery Level"), level < 0 ? "–" : "\(Int((level * 100).rounded())) %"),
+                  row(DeskText.t("Power Source"), DeskText.t(power)),
+                  row(DeskText.t("Low Power Mode"), DeskText.t(ProcessInfo.processInfo.isLowPowerModeEnabled ? "On" : "Off"))])
+
+        case .displays:
+            let hub = BureauHub.shared, screen = hub.display
+            let px = hub.external ? (screen?.currentMode?.size ?? screen?.nativeBounds.size ?? .zero) : (screen?.nativeBounds.size ?? .zero)
+            rows([row(DeskText.t("Display"), DeskText.t(hub.external ? "External Display" : "iPhone")),
+                  row(DeskText.t("Resolution"), "\(Int(max(px.width, px.height))) × \(Int(min(px.width, px.height)))"),
+                  row(DeskText.t("Looks like"), "\(Int(hub.size.width)) × \(Int(hub.size.height))"),
+                  row(DeskText.t("Refresh Rate"), "\(screen?.maximumFramesPerSecond ?? 60) Hz")])
+
+        case .dock:
+            section("Dock")
+            let size = CGRect(x: x, y: y, width: w, height: 70)
+            out.append(.group(size))
+            out.append(.row(label: DeskText.t("Size"), value: nil, icon: nil, pane: nil, checked: false, selected: false, chevron: false,
+                            separator: false, frame: CGRect(x: x, y: y + 2, width: w * 0.3, height: 32)))
+            let all = DeskTheme.dockSizes
+            out.append(.slider(.dockSize, value: (DeskTheme.dockSize - all.lowerBound) / (all.upperBound - all.lowerBound),
+                               frame: CGRect(x: x + 10, y: y + 28, width: w - 20, height: 20)))
+            y += size.height + 10
+            toggles([(DeskText.t("Animate opening applications"), .bounces, DeskTheme.dockBounces),
+                     (DeskText.t("Show indicators for open applications"), .dots, DeskTheme.dockDots)])
+
+        case .storage:
+            let home = URL(fileURLWithPath: NSHomeDirectory())
+            let v = try? home.resourceValues(forKeys: [.volumeTotalCapacityKey, .volumeAvailableCapacityForImportantUsageKey])
+            let total = Double(v?.volumeTotalCapacity ?? 0), free = Double(v?.volumeAvailableCapacityForImportantUsage ?? 0)
+            let sizes = MacAppsStore.shared.sizes, apps = appRows.compactMap { sizes[$0.sizeKey] }.reduce(0) { $0 + Double($1) }
+            let used = max(total - free, 0)
+            let box = CGRect(x: x, y: y, width: w, height: 96)
+            out.append(.group(box))
+            out.append(.row(label: "iPhone", value: DeskText.t("storage.used").replacingOccurrences(of: "%a", with: ByteText.string(UInt64(used)))
+                                .replacingOccurrences(of: "%b", with: ByteText.string(UInt64(total))),
+                            icon: nil, pane: nil, checked: false, selected: false, chevron: false, separator: false,
+                            frame: CGRect(x: x, y: y + 2, width: w, height: 32)))
+            if total > 0 {
+                out.append(.bar([(CGFloat(apps / total), UIColor(red: 0.98, green: 0.35, blue: 0.32, alpha: 1), DeskText.t("Apps")),
+                                 (CGFloat(max(used - apps, 0) / total), UIColor(white: 0.55, alpha: 1), "iPhone")],
+                                CGRect(x: x + 10, y: y + 38, width: w - 20, height: 20)))
+            }
+            y += box.height + 10
+            rows(appRows.map { a in row(a.name, sizes[a.sizeKey].map { ByteText.string($0) } ?? "…") })
+
         case .general:
             let text = DeskText.t("general.description")
-            let th = Self.textHeight(text, size: 12.5, width: w - 74)
-            let box = CGRect(x: x, y: y, width: w, height: 122 + th)
+            let th = Self.textHeight(text, size: 12, width: w - 30)
+            let box = CGRect(x: x, y: y, width: w, height: 134 + th)
             out.append(.group(box))
             out.append(.header(page: .general, title: DeskText.t("General"), text: text, frame: box))
-            y += box.height + 12
-            rows([(label: DeskText.t("About"), value: nil, pane: .about, checked: false, chevron: true)])
-            rows([(label: DeskText.t("Language & Region"), value: nil, pane: .language, checked: false, chevron: true)])
+            y += box.height + 10
+            func to(_ p: Page) -> Row { (label: p.title, value: nil, pane: p, checked: false, chevron: true) }
+            rows([to(.about), to(.storage)])
+            rows([to(.language)])
+            rows([to(.jit), to(.memory), to(.log)])
 
         case .about:
             let info = ProcessInfo.processInfo.operatingSystemVersion
@@ -226,26 +322,28 @@ final class BureauSettings {
             for l in DeskText.languages {
                 list.append((label: l.name, value: nil, pane: nil, checked: l.id == DeskText.language, chevron: false))
             }
-            rows(list, height: 36)
+            rows(list)
             footnote(DeskText.t("language.note"))
 
         case .appearance:
             // The appearance mode, then Liquid Glass with its preview and slider, in one group, as macOS's.
-            let modeH: CGFloat = 96, pw = min(380, w * 0.62)
-            let preview = CGRect(x: x + w - pw - 14, y: y + modeH + 14, width: pw, height: 170)
-            let box = CGRect(x: x, y: y, width: w, height: modeH + 14 + preview.height + 52)
+            let modeH: CGFloat = 88, pw = min(285, w * 0.55)
+            let preview = CGRect(x: x + w - pw - 2, y: y + modeH + 11, width: pw, height: 180)
+            let box = CGRect(x: x, y: y, width: w, height: modeH + 11 + preview.height + 42)
             out.append(.group(box))
             out.append(.row(label: DeskText.t("Appearance mode"), value: nil, icon: nil, pane: nil, checked: false, selected: false,
-                            chevron: false, separator: true, frame: CGRect(x: x, y: y, width: w, height: modeH)))
+                            chevron: false, separator: false, frame: CGRect(x: x, y: y, width: w, height: 38)))
+            out.append(.row(label: "", value: nil, icon: nil, pane: nil, checked: false, selected: false, chevron: false, separator: true,
+                            frame: CGRect(x: x, y: y, width: w, height: modeH)))
             for (i, a) in [DeskTheme.Appearance.light, .dark, .auto].enumerated() {
-                let tw: CGFloat = 72
-                let f = CGRect(x: x + w - 14 - CGFloat(3 - i) * (tw + 12) + 12, y: y + 12, width: tw, height: 72)
+                let tw: CGFloat = 68
+                let f = CGRect(x: x + w - 13 - CGFloat(3 - i) * (tw + 14) + 14, y: y + 13, width: tw, height: 64)
                 out.append(.mode(a, selected: DeskTheme.appearance == a, frame: f))
             }
             out.append(.row(label: DeskText.t("Liquid Glass"), value: nil, icon: nil, pane: nil, checked: false, selected: false,
                             chevron: false, separator: false, frame: CGRect(x: x, y: y + modeH + 4, width: w * 0.3, height: 32)))
             out.append(.glassPreview(preview))
-            out.append(.slider(value: DeskTheme.glass, frame: CGRect(x: preview.minX, y: preview.maxY + 12, width: preview.width, height: 28)))
+            out.append(.slider(.glass, value: DeskTheme.glass, frame: CGRect(x: preview.minX + 8, y: preview.maxY + 9, width: preview.width - 16, height: 24)))
             y += box.height + 6
             footnote(DeskText.t("glass.footnote") + " " + DeskText.t("appearance.auto.note"))
 
@@ -288,7 +386,7 @@ final class BureauSettings {
         case .apps:
             section(DeskText.t("Apps in the Dock"))
             let apps = appRows
-            let rowH: CGFloat = 44
+            let rowH: CGFloat = 49
             let listH = max(rowH, CGFloat(apps.count) * rowH)
             let box = CGRect(x: x, y: y, width: w, height: listH + 30)
             out.append(.group(box))
@@ -372,6 +470,7 @@ final class BureauSettings {
 
     private func action(at p: CGPoint, size: CGSize) -> (Action, CGRect)? {
         if p.x < Self.sidebarWidth {
+            if Self.account.contains(p) { return (Action.page(.about), CGRect.zero) }
             for r in sidebarRows() where r.frame.contains(p) { return (Action.page(r.page), CGRect.zero) }
             return nil
         }
@@ -388,13 +487,20 @@ final class BureauSettings {
                 if page == .language, let l = DeskText.languages.first(where: { $0.name == label }) { return (Action.language(l.id), f) }
                 if page == .apps, let i = appRows.firstIndex(where: { $0.name == label }) { return (Action.selectApp(i), f) }
             case .mode(let a, _, let f) where f.insetBy(dx: -4, dy: -4).contains(c): return (Action.appearance(a), f)
-            case .slider(_, let f) where f.insetBy(dx: -6, dy: -6).contains(c): return (Action.glass, f)
+            case .slider(let what, _, let f) where f.insetBy(dx: -6, dy: -6).contains(c): return (Action.slide(what), f)
+            case .toggle(let what, _, let f) where f.insetBy(dx: -6, dy: -8).contains(c): return (Action.flip(what), f)
             case .tile(let id, _, _, let f) where f.insetBy(dx: -3, dy: -3).contains(c): return (Action.wallpaper(id), f)
             case .addTile(_, let f) where f.contains(c): return (Action.addPhoto, f)
             case .plusMinus(let plus, let minus, _):
                 if plus.contains(c) { return (Action.addApp, plus) }
                 if minus.contains(c) { return (Action.removeApp, minus) }
-            case .button(_, let f) where f.contains(c): return (page == .jit ? Action.setUpJIT : page == .passwords ? Action.deletePasswords : Action.shareLog, f)
+            case .button(_, let f) where f.contains(c):
+                switch page {
+                case .jit: return (Action.setUpJIT, f)
+                case .passwords: return (Action.deletePasswords, f)
+                case .wifi: return (Action.phone, f)
+                default: return (Action.shareLog, f)
+                }
             default: break
             }
         }
@@ -404,7 +510,7 @@ final class BureauSettings {
     /// A press, drag (type 6) or release in the window, from its top left (desk points).
     func mouse(_ type: Int32, at p: CGPoint, size: CGSize) {
         if type == 6 || type == 2 {
-            if let f = sliding { setGlass(at: p.x, in: f) }
+            if let (what, f) = sliding { slide(what, at: p.x, in: f) }
             if type == 2 { sliding = nil }
             return
         }
@@ -422,9 +528,15 @@ final class BureauSettings {
             show(history[at])
         case .language(let id): DeskText.setLanguage(id)
         case .appearance(let mode): DeskTheme.setAppearance(mode)
-        case .glass:
-            sliding = f
-            setGlass(at: p.x, in: f)
+        case .slide(let what):
+            sliding = (what, f)
+            slide(what, at: p.x, in: f)
+        case .flip(let what):
+            let key = what == .bounces ? DeskTheme.dockBouncesKey : DeskTheme.dockDotsKey
+            UserDefaults.standard.set(!(what == .bounces ? DeskTheme.dockBounces : DeskTheme.dockDots), forKey: key)
+            NotificationCenter.default.post(name: DeskTheme.changed, object: nil)
+        case .phone:
+            if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) }
         case .wallpaper(let id): DeskTheme.setWallpaper(id)
         case .addPhoto: NotificationCenter.default.post(name: BureauHub.phoneAction, object: "photo")
         case .selectApp(let i): selectedApp = i
@@ -471,13 +583,20 @@ final class BureauSettings {
         onChange?()
     }
 
-    /// The slider's track runs between its two little icons.
-    static func track(_ f: CGRect) -> CGRect { CGRect(x: f.minX + 30, y: f.midY - 2, width: f.width - 60, height: 4) }
+    /// The slider's track: between its two little icons for the glass, the whole width for the Dock.
+    static func track(_ what: Slide, _ f: CGRect) -> CGRect {
+        what == .glass ? CGRect(x: f.minX + 24, y: f.midY - 3, width: f.width - 48, height: 6) : CGRect(x: f.minX, y: f.midY - 3, width: f.width, height: 6)
+    }
 
-    private func setGlass(at x: CGFloat, in f: CGRect) {
-        let t = Self.track(f)
+    private func slide(_ what: Slide, at x: CGFloat, in f: CGRect) {
+        let t = Self.track(what, f)
         let v = min(max((x - t.minX) / max(t.width, 1), 0), 1)
-        DeskTheme.setGlass(Double((v * 20).rounded() / 20))
+        switch what {
+        case .glass: DeskTheme.setGlass(Double((v * 20).rounded() / 20))
+        case .dockSize:
+            let all = DeskTheme.dockSizes, size = (all.lowerBound + v * (all.upperBound - all.lowerBound)).rounded()
+            if size != DeskTheme.dockSize { DeskTheme.setDockSize(size) }
+        }
         onChange?()
     }
 
@@ -493,7 +612,7 @@ final class BureauSettings {
         scroll = 0
         selectedApp = nil
         deletingPasswords = false
-        if p == .apps { MacAppsStore.shared.reload(measuring: true) }
+        if p == .apps || p == .storage { MacAppsStore.shared.reload(measuring: true) }
         onChange?()
     }
 

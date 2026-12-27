@@ -11,6 +11,11 @@ final class BureauBrowserView: UIView {
         didSet { if k != oldValue { setNeedsLayout() } }
     }
 
+    /// What the desk itself is scaled by (BureauUIView.fold).
+    var fold: CGFloat = 1 {
+        didSet { if fold != oldValue { setNeedsLayout() } }
+    }
+
     private let sidebarCapsule = UIView(), navCapsule = UIView(), rightCapsule = UIView()
     private let sidebarIcon = UIImageView(), sidebarChevron = UIImageView()
     private let backIcon = UIImageView(), forwardIcon = UIImageView(), navLine = UIView()
@@ -117,7 +122,15 @@ final class BureauBrowserView: UIView {
         refresh()
     }
 
-    private func R(_ r: CGRect) -> CGRect { CGRect(x: r.minX * k, y: r.minY * k, width: r.width * k, height: r.height * k) }
+    /// The screen's own pixels per point: 1 on an external display.
+    private var shownScale: CGFloat { max(window?.windowScene?.screen.scale ?? traitCollection.displayScale, 1) }
+
+    /// On whole pixels, as the desk's own (BureauUIView.rect).
+    private func R(_ r: CGRect) -> CGRect {
+        let s = shownScale * fold
+        func snap(_ v: CGFloat) -> CGFloat { (v * k * s).rounded() / s }
+        return CGRect(x: snap(r.minX), y: snap(r.minY), width: snap(r.maxX) - snap(r.minX), height: snap(r.maxY) - snap(r.minY))
+    }
 
     private static func symbol(_ name: String, _ size: CGFloat, _ weight: UIImage.SymbolWeight = .regular) -> UIImage? {
         UIImage(systemName: name, withConfiguration: UIImage.SymbolConfiguration(pointSize: size, weight: weight))
@@ -131,9 +144,9 @@ final class BureauBrowserView: UIView {
         v.frame = R(r)
         v.layer.cornerRadius = v.bounds.height / 2
         v.layer.cornerCurve = .continuous
-        v.backgroundColor = dark ? UIColor(white: 1, alpha: 0.09) : .white
+        v.backgroundColor = DeskPalette.capsule
         v.layer.borderWidth = max(0.5, 0.5 * k)
-        v.layer.borderColor = (dark ? UIColor(white: 1, alpha: 0.08) : UIColor(white: 0, alpha: 0.09)).cgColor
+        v.layer.borderColor = DeskPalette.capsuleRim.cgColor
         v.layer.shadowColor = UIColor.black.cgColor
         v.layer.shadowOpacity = dark ? 0 : 0.08
         v.layer.shadowRadius = 2 * k
@@ -188,28 +201,28 @@ final class BureauBrowserView: UIView {
         // The toolbar's capsules.
         styleCapsule(sidebarCapsule, l.sidebar)
         let sb = sidebarCapsule.bounds
-        place(sidebarIcon, "sidebar.left", in: CGRect(x: 5 * k, y: 0, width: 24 * k, height: sb.height), size: 14, color: ink.withAlphaComponent(0.78), weight: .medium)
-        place(sidebarChevron, "chevron.down", in: CGRect(x: 29 * k, y: 0, width: 12 * k, height: sb.height), size: 8, color: ink.withAlphaComponent(0.55), weight: .bold)
+        place(sidebarIcon, "sidebar.left", in: CGRect(x: 7 * k, y: 0, width: 24 * k, height: sb.height), size: 15, color: ink.withAlphaComponent(0.78), weight: .medium)
+        place(sidebarChevron, "chevron.down", in: CGRect(x: 32 * k, y: 0, width: 12 * k, height: sb.height), size: 8, color: ink.withAlphaComponent(0.55), weight: .bold)
         styleCapsule(navCapsule, l.leftGroup)
         let nb = navCapsule.bounds, half = nb.width / 2
         let web = tab?.webView
-        place(backIcon, "chevron.left", in: CGRect(x: 0, y: 0, width: half, height: nb.height), size: 15,
+        place(backIcon, "chevron.left", in: CGRect(x: 0, y: 0, width: half, height: nb.height), size: 16,
               color: ink.withAlphaComponent(web?.canGoBack == true ? 0.78 : 0.25), weight: .medium)
-        place(forwardIcon, "chevron.right", in: CGRect(x: half, y: 0, width: half, height: nb.height), size: 15,
+        place(forwardIcon, "chevron.right", in: CGRect(x: half, y: 0, width: half, height: nb.height), size: 16,
               color: ink.withAlphaComponent(web?.canGoForward == true ? 0.78 : 0.25), weight: .medium)
         navLine.frame = CGRect(x: half - 0.25 * k, y: nb.height * 0.28, width: max(0.5, 0.5 * k), height: nb.height * 0.44)
         navLine.backgroundColor = ink.withAlphaComponent(0.12)
         styleCapsule(rightCapsule, l.rightGroup)
         let rb = rightCapsule.bounds, cell = 34 * k
-        place(shareIcon, "square.and.arrow.up", in: CGRect(x: 4 * k, y: -1 * k, width: cell, height: rb.height), size: 14,
+        place(shareIcon, "square.and.arrow.up", in: CGRect(x: 4 * k, y: -1 * k, width: cell, height: rb.height), size: 15,
               color: ink.withAlphaComponent(tab?.url == nil ? 0.25 : 0.78), weight: .medium)
         let inDock = BureauWebApps.shared.app(for: tab?.url) != nil
         place(dockIcon, inDock ? "dock.arrow.up.rectangle" : "dock.arrow.down.rectangle",
-              in: CGRect(x: 4 * k + cell, y: 0, width: cell, height: rb.height), size: 13,
+              in: CGRect(x: 4 * k + cell, y: 0, width: cell, height: rb.height), size: 14,
               color: ink.withAlphaComponent(tab?.url == nil ? 0.25 : 0.78), weight: .medium)
         place(plusIcon, "plus", in: CGRect(x: 4 * k + 2 * cell, y: 0, width: cell, height: rb.height), size: 15,
               color: ink.withAlphaComponent(0.78), weight: .medium)
-        place(overviewIcon, "square.on.square", in: CGRect(x: 4 * k + 3 * cell, y: 0, width: cell, height: rb.height), size: 13,
+        place(overviewIcon, "square.on.square", in: CGRect(x: 4 * k + 3 * cell, y: 0, width: cell, height: rb.height), size: 14,
               color: ink.withAlphaComponent(0.78), weight: .medium)
         layoutField(l, tab)
         toolbarLine.frame = CGRect(x: 0, y: BureauBrowser.toolbarHeight * k - max(0.5, 0.5 * k), width: bounds.width, height: max(0.5, 0.5 * k))
@@ -225,6 +238,9 @@ final class BureauBrowserView: UIView {
         for v in contentHost.subviews where v is BureauWebView && v !== tab?.webView { v.removeFromSuperview() }
         if let web = tab?.webView, !start, !b.overview {
             if web.superview !== contentHost { contentHost.addSubview(web) }
+            // A 1x display: twice the pixels, scaled down.
+            b.fold = fold
+            b.sharp = shownScale < 2 && fold > 1 && web.sharpen(max(2, (fold * b.zoom).rounded(.up)))
             let h = contentHost.bounds, z = b.pageScale
             web.transform = .identity
             web.bounds = CGRect(x: 0, y: 0, width: (h.width / z).rounded(), height: (h.height / z).rounded())

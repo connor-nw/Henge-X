@@ -17,6 +17,7 @@ import UIKit
 ///   POST /move?x=&y=                  the pointer
 ///   POST /click?x=&y=[&button=right][&count=2]
 ///   POST /stick?x=&y=                 the touch stick's position to World of Warcraft (-1 to 1, y up)
+///   POST /preview[?w=&h=]            the desk as on a display of w by h points, drawn on the phone (none: the phone's)
 ///   GET  /phone                       the phone's whole window, its controls and iOS's menus included
 ///   POST /drag?x1=&y1=&x2=&y2=        the left button held from one point to the other
 ///   POST /scroll?x=&y=&dy=[&dx=]      points the content moves (positive dy: towards the bottom, showing what is above)
@@ -26,8 +27,8 @@ import UIKit
 ///   POST /open?name=                  a Dock item (Files, Downloads, an app), as a click on it
 ///   POST /quit?name=                  an open app, as a right click on its Dock icon
 ///
-/// A window's title bar has three buttons from its left (close, minimize, full screen), 20 points apart on Henge X's
-/// windows and 19 on the bars over Mac apps' windows; its edges and bottom corners resize it.
+/// A window's title bar has three buttons from its left (close, minimize, full screen), 23 points apart on Henge X's
+/// windows and on the bars over Mac apps' windows; its edges and bottom corners resize it.
 @MainActor
 final class BureauRemote {
     static let shared = BureauRemote()
@@ -255,6 +256,10 @@ final class BureauRemote {
             guard let x = num("x"), let y = num("y") else { return .error(400, "x and y") }
             hub.stick(x, y)
             return .json(["ok": true, "shown": hub.wantsStick])
+        case ("POST", "/preview"):
+            // The desk as on a display of w by h points, on the phone; without them, the phone's again.
+            hub.preview(num("w").flatMap { w in num("h").map { CGSize(width: w, height: $0) } })
+            return .json(["desk": [Int(hub.size.width), Int(hub.size.height)]])
         case ("GET", "/phone"):
             // The phone's whole window as it shows, its own controls and iOS's menus included (Mac apps' hosted
             // pictures excepted: Henge X cannot draw them).
@@ -282,6 +287,21 @@ final class BureauRemote {
     private func press(_ code: UInt16, _ chars: String, _ flags: UInt) {
         MacAppInput.key(true, code, chars, flags)
         MacAppInput.key(false, code, chars, flags)
+    }
+
+    /// The menu bar's titles, and the open menu's lines.
+    private func menuBar(_ box: (CGRect) -> [Int]) -> [[String: Any]] {
+        let m = hub.menus, list = m.list, places = m.titles(list)
+        return list.enumerated().map { i, menu in
+            var d: [String: Any] = ["title": menu.title, "frame": box(places[i]), "open": m.opened == i]
+            if m.opened == i, let p = m.panel() {
+                d["items"] = zip(menu.items, p.rows).filter { !$0.0.separator }.map { it, r -> [String: Any] in
+                    ["title": it.title, "enabled": it.enabled,
+                     "frame": box(CGRect(x: p.frame.minX + r.minX, y: p.frame.maxY - r.maxY, width: r.width, height: r.height))]
+                }
+            }
+            return d
+        }
     }
 
     /// What is where, from the desk's top left.
@@ -338,7 +358,7 @@ final class BureauRemote {
         }
         return ["desk": [Int(hub.size.width), Int(hub.size.height)], "on": hub.external ? "external display" : "phone",
                 "front": orNull(hub.focused?.name), "pointer": [Int(hub.cursor.x), Int(h - hub.cursor.y)], "pointer shape": hub.pointerShape.rawValue,
-                "apps": apps, "dock": dock, "menu bar height": Int(BureauHub.menuHeight),
+                "apps": apps, "dock": dock, "menu bar height": Int(BureauHub.menuHeight), "menus": menuBar(box),
                 "downloads stack": hub.stackFrame().map { box($0) as Any } ?? NSNull(),
                 "touch stick": hub.wantsStick, "lift": Int(hub.lift),
                 "button": hub.controlButton.map { box($0) as Any } ?? NSNull(),

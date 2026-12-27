@@ -11,8 +11,8 @@ import UIKit
 @MainActor
 final class BureauPhotos: NSObject {
     static let toolbarHeight: CGFloat = 52
-    static let sidebarWidth: CGFloat = 200
-    static let row: CGFloat = 30
+    static let sidebarWidth: CGFloat = 214
+    static let row: CGFloat = 32
     static let gap: CGFloat = 3
 
     struct Album {
@@ -72,11 +72,12 @@ final class BureauPhotos: NSObject {
 
     private func load() {
         var list = [Album(title: DeskText.t("Library"), symbol: "photo.on.rectangle", collection: nil)]
-        let kinds: [(PHAssetCollectionSubtype, String)] = [(.smartAlbumFavorites, "heart"), (.smartAlbumVideos, "video"),
-                                                           (.smartAlbumScreenshots, "camera.viewfinder")]
-        for (kind, symbol) in kinds {
+        // iOS names its own albums in the app's language, not the desk's.
+        let kinds: [(PHAssetCollectionSubtype, String, String)] = [(.smartAlbumFavorites, "heart", "Favorites"), (.smartAlbumVideos, "video", "Videos"),
+                                                                   (.smartAlbumScreenshots, "camera.viewfinder", "Screenshots")]
+        for (kind, symbol, name) in kinds {
             if let c = PHAssetCollection.fetchAssetCollections(with: .smartAlbum, subtype: kind, options: nil).firstObject {
-                list.append(Album(title: c.localizedTitle ?? "", symbol: symbol, collection: c))
+                list.append(Album(title: DeskText.t(name), symbol: symbol, collection: c))
             }
         }
         PHAssetCollection.fetchAssetCollections(with: .album, subtype: .any, options: nil).enumerateObjects { c, _, _ in
@@ -127,8 +128,8 @@ final class BureauPhotos: NSObject {
     }
 
     func albumRow(_ i: Int) -> CGRect { CGRect(x: 10, y: Self.toolbarHeight + 4 + CGFloat(i) * Self.row + (i > 0 ? 28 : 0), width: Self.sidebarWidth - 20, height: Self.row) }
-    var back: CGRect { CGRect(x: Self.sidebarWidth + 10, y: 11, width: 34, height: 30) }
-    var copyButton: CGRect { CGRect(x: size.width - 12 - 170, y: 12, width: 170, height: 28) }
+    var back: CGRect { CGRect(x: Self.sidebarWidth + 9, y: 8, width: 36, height: 36) }
+    var copyButton: CGRect { CGRect(x: size.width - 8 - 180, y: 8, width: 180, height: 36) }
 
     /// The toolbar's own buttons: not where the window is moved from.
     func isControl(at p: CGPoint) -> Bool {
@@ -457,9 +458,10 @@ final class BureauPhotosView: UIView {
         UIRectFill(bounds)
         DeskPalette.sidebar.setFill()
         UIRectFill(CGRect(x: 0, y: 0, width: BureauPhotos.sidebarWidth * k, height: bounds.height))
-        DeskPalette.line.setFill()
+        DeskDraw.toolbar(CGRect(x: BureauPhotos.sidebarWidth * k, y: 0, width: bounds.width, height: BureauPhotos.toolbarHeight * k),
+                         front: BureauHub.shared.focused?.kind == .photos, scrolled: p.scroll > 0, k: k)
+        DeskPalette.hairline.setFill()
         UIRectFill(CGRect(x: BureauPhotos.sidebarWidth * k - line, y: 0, width: line, height: bounds.height))
-        UIRectFill(CGRect(x: BureauPhotos.sidebarWidth * k, y: BureauPhotos.toolbarHeight * k - line, width: bounds.width, height: line))
 
         let cut = NSMutableParagraphStyle()
         cut.lineBreakMode = .byTruncatingTail
@@ -471,7 +473,7 @@ final class BureauPhotosView: UIView {
             }
             if i == p.album {
                 DeskPalette.chosen.setFill()
-                UIBezierPath(roundedRect: r, cornerRadius: 7 * k).fill()
+                UIBezierPath(roundedRect: r, cornerRadius: 8 * k).fill()
             }
             symbol(a.symbol, 12.5, blue, at: CGPoint(x: r.minX + 19 * k, y: r.midY))
             (a.title as NSString).draw(in: CGRect(x: r.minX + 36 * k, y: r.midY - 8.5 * k, width: r.width - 42 * k, height: 18 * k),
@@ -482,9 +484,8 @@ final class BureauPhotosView: UIView {
         var x = (BureauPhotos.sidebarWidth + 18) * k
         if p.open != nil {
             let b = R(p.back)
-            DeskPalette.control.setFill()
-            UIBezierPath(roundedRect: b, cornerRadius: b.height / 2).fill()
-            symbol("chevron.left", 14, ink, at: CGPoint(x: b.midX, y: b.midY))
+            DeskDraw.capsule(b, k: k)
+            symbol("chevron.left", 16, ink, at: CGPoint(x: b.midX, y: b.midY))
             x = b.maxX + 12 * k
         }
         var title = p.albums.indices.contains(p.album) ? p.albums[p.album].title : DeskText.t("Photos")
@@ -496,8 +497,7 @@ final class BureauPhotosView: UIView {
         (title as NSString).draw(at: CGPoint(x: x, y: BureauPhotos.toolbarHeight * k / 2 - 9.5 * k), withAttributes: [.font: font(15, .semibold), .foregroundColor: ink])
         if p.current != nil {
             let b = R(p.copyButton)
-            DeskPalette.chosen.setFill()
-            UIBezierPath(roundedRect: b, cornerRadius: b.height / 2).fill()
+            DeskDraw.capsule(b, k: k)
             let a: [NSAttributedString.Key: Any] = [.font: font(12.5, .medium), .foregroundColor: p.copying ? grey : ink]
             let words = (p.copying ? "…" : DeskText.t("Copy to Downloads")) as NSString, sz = words.size(withAttributes: a)
             words.draw(at: CGPoint(x: b.midX - sz.width / 2, y: b.midY - sz.height / 2), withAttributes: a)
