@@ -26,6 +26,7 @@ import UIKit
 ///                                     arrows), flags as AppKit's (1<<17 Shift, 1<<18 Control, 1<<19 Option, 1<<20 Command)
 ///   POST /open?name=                  a Dock item (Files, Downloads, an app), as a click on it
 ///   POST /quit?name=                  an open app, as a right click on its Dock icon
+///   POST /update[?check=1]            the latest version installed (Settings › Software Update); check: only the way to iOS's installer
 ///
 /// A window's title bar has three buttons from its left (close, minimize, full screen), 23 points apart on Henge X's
 /// windows and on the bars over Mac apps' windows; its edges and bottom corners resize it.
@@ -277,6 +278,9 @@ final class BureauRemote {
             guard let name = r.query["name"], !name.isEmpty else { return .error(400, "name") }
             let ok = hub.useDockItem(named: name, quit: r.path == "/quit")
             return ok ? .json(["ok": true]) : .error(404, "no Dock item named \(name)")
+        case ("POST", "/update"):
+            let ok = ZerethUpdate.shared.remote(onlyConnect: r.query["check"] != nil)
+            return ok ? .json(["ok": true]) : .error(409, "no known version, or an update is under way")
         default:
             return .error(404, "unknown: \(r.method) \(r.path)")
         }

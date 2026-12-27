@@ -21,7 +21,7 @@ pub fn run(app: Option<&Path>, pairing: &[u8], address: &str, ports: &[u16], rep
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
     let address: IpAddr = address.parse().map_err(|_| format!("{address} isn't an address"))?;
-    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().map_err(|e| e.to_string())?;
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).thread_stack_size(crate::STACK).enable_all().build().map_err(|e| e.to_string())?;
     let done = runtime.block_on(async {
         report.say(2, 0.0);
         let mut last = "no port to try".to_string();

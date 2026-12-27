@@ -35,7 +35,13 @@ final class ZerethUpdate {
     }
 
     private(set) var phase: Phase = .idle {
-        didSet { if phase != oldValue { NotificationCenter.default.post(name: Self.changed, object: nil) } }
+        didSet {
+            guard phase != oldValue else { return }
+            if case .working(let step, _) = phase {
+                if case .working(let before, _) = oldValue, before == step {} else { Self.log("\(step)") }
+            }
+            NotificationCenter.default.post(name: Self.changed, object: nil)
+        }
     }
     private(set) var release: Release?
     private var checked: Date?
@@ -158,7 +164,15 @@ final class ZerethUpdate {
         try? FileManager.default.removeItem(at: Self.folder)
     }
 
-    private func begin() {
+    /// For the desk's remote control (BureauRemote): only the way to iOS's installer, or the latest version installed even
+    /// when it isn't newer. Face ID is asked for as from the pane.
+    func remote(onlyConnect: Bool) -> Bool {
+        guard download == nil, release != nil else { return false }
+        begin(onlyConnect: onlyConnect)
+        return true
+    }
+
+    private func begin(onlyConnect: Bool = false) {
         guard download == nil, let release else { return }
         guard ZerethIdentity.present else { return fail("update.noIdentity") }
         guard let pairing = try? JITPairingFileStore.data() else { return fail("update.noPairing") }
@@ -172,6 +186,12 @@ final class ZerethUpdate {
             let ports = ([port, 49152] as [UInt16?]).compactMap { $0 }.reduce(into: [UInt16]()) { if !$0.contains($1) { $0.append($1) } }
             // The way to iOS's installer first: nothing is downloaded or asked when it is closed.
             if let e = await Self.off({ UpdateLibrary.install(folder: nil, pairing: pairing, ports: ports) }) { return fail("update.noInstaller", e, vpn: false) }
+            Self.log("iOS's installer answers")
+            if onlyConnect {
+                over()
+                phase = .idle
+                return check()
+            }
 
             let ipa = Self.folder.appendingPathComponent("Zereth.ipa")
             do {
@@ -187,6 +207,7 @@ final class ZerethUpdate {
             }
 
             phase = .working(.signing, 0)
+            Self.log("asking for the certificate")
             guard let identity = await ZerethIdentity.open() else { return fail("update.noFaceID") }
             let signed = Self.folder.appendingPathComponent("Signed", isDirectory: true), id = Bundle.main.bundleIdentifier ?? ""
             if let e = await Self.off({ UpdateLibrary.sign(ipa: ipa, folder: signed, bundleID: id, identity: identity, profile: profile) }) {

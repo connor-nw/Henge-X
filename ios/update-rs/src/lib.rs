@@ -47,9 +47,21 @@ fn answer(r: Result<(), String>) -> *mut c_char {
     }
 }
 
-fn caught(f: impl FnOnce() -> Result<(), String>) -> *mut c_char {
-    answer(std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err("the updater stopped unexpectedly".into())))
+/// Runs `f` on a thread with a stack of its own size, whatever the caller's: an iOS thread has 512 KB by default, which
+/// the pairing's and the tunnel's key exchanges can outgrow. A panic becomes the message of the failure.
+fn caught(f: impl FnOnce() -> Result<(), String> + Send) -> *mut c_char {
+    answer(std::thread::scope(|s| {
+        match std::thread::Builder::new().name("zereth-update".into()).stack_size(STACK).spawn_scoped(s, f) {
+            Ok(t) => t.join().unwrap_or_else(|p| {
+                let why = p.downcast_ref::<String>().map(String::as_str).or_else(|| p.downcast_ref::<&str>().copied()).unwrap_or("no reason given");
+                Err(format!("the updater stopped: {why}"))
+            }),
+            Err(e) => Err(e.to_string()),
+        }
+    }))
 }
+
+pub(crate) const STACK: usize = 16 << 20;
 
 /// Unpacks the IPA into `folder` (made anew) and signs it as this iPhone's Zereth: `bundle_id` is the running app's own.
 /// `key` is the RSA private key (PKCS#1 DER), `certificate` its certificate (DER), `profile` the app's
@@ -63,12 +75,14 @@ pub unsafe extern "C" fn zereth_update_sign(
     key: *const u8, key_len: usize, certificate: *const u8, certificate_len: usize, profile: *const u8, profile_len: usize,
     progress: Progress, context: *mut c_void,
 ) -> *mut c_char {
-    caught(|| unsafe {
-        let report = Report::new(progress, context);
-        let (ipa, folder, bundle_id) = (text(ipa)?, text(folder)?, text(bundle_id)?);
+    let report = Report::new(progress, context);
+    let texts = unsafe { (text(ipa), text(folder), text(bundle_id)) };
+    let (key, certificate, profile) = unsafe { (bytes(key, key_len), bytes(certificate, certificate_len), bytes(profile, profile_len)) };
+    caught(move || {
+        let (ipa, folder, bundle_id) = (texts.0?, texts.1?, texts.2?);
         let app = sign::unpack(Path::new(&ipa), Path::new(&folder), &report)?;
         report.say(1, 0.0);
-        sign::sign(&app, &bundle_id, bytes(key, key_len), bytes(certificate, certificate_len), bytes(profile, profile_len))?;
+        sign::sign(&app, &bundle_id, key, certificate, profile)?;
         report.say(1, 1.0);
         Ok(())
     })
@@ -85,12 +99,14 @@ pub unsafe extern "C" fn zereth_update_install(
     folder: *const c_char, pairing: *const u8, pairing_len: usize, address: *const c_char, ports: *const u16, port_count: usize,
     check: bool, progress: Progress, context: *mut c_void,
 ) -> *mut c_char {
-    caught(|| unsafe {
-        let report = Report::new(progress, context);
-        let address = text(address)?;
-        let ports = if ports.is_null() { &[][..] } else { std::slice::from_raw_parts(ports, port_count) };
-        let folder = if check { None } else { Some(sign::app_in(Path::new(&text(folder)?))?) };
-        install::run(folder.as_deref(), bytes(pairing, pairing_len), &address, ports, report)
+    let report = Report::new(progress, context);
+    let (address, folder) = unsafe { (text(address), if check { Ok(String::new()) } else { text(folder) }) };
+    let pairing = unsafe { bytes(pairing, pairing_len) };
+    let ports = if ports.is_null() { &[][..] } else { unsafe { std::slice::from_raw_parts(ports, port_count) } };
+    caught(move || {
+        let (address, folder) = (address?, folder?);
+        let app = if check { None } else { Some(sign::app_in(Path::new(&folder))?) };
+        install::run(app.as_deref(), pairing, &address, ports, report)
     })
 }
 
