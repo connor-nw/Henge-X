@@ -8,7 +8,7 @@ name: Retry build
 
 on:
   workflow_run:
-    workflows: [Build IPA]
+    workflows: [Build IPA, Quick fixes]
     types: [completed]
 
 permissions:
@@ -16,7 +16,7 @@ permissions:
 
 jobs:
   retry:
-    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 20 && github.event.workflow_run.head_branch == 'main'
+    if: github.event.workflow_run.conclusion != 'success' && github.event.workflow_run.run_attempt < 20 && (github.event.workflow_run.head_branch == 'main' || startsWith(github.event.workflow_run.head_branch, 'patches/'))
     runs-on: ubuntu-latest
     steps:
       - name: Start again the jobs no machine took
@@ -25,10 +25,11 @@ jobs:
           RUN: ${{ github.event.workflow_run.id }}
           ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           SHA: ${{ github.event.workflow_run.head_sha }}
+          BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
           set -euo pipefail
           API="repos/$GITHUB_REPOSITORY"
-          [ "$(gh api "$API/commits/main" --jq .sha)" = "$SHA" ] || { echo "main has moved on: nothing to do"; exit 0; }
+          [ "$(gh api "$API/commits/$BRANCH" --jq .sha)" = "$SHA" ] || { echo "$BRANCH has moved on: nothing to do"; exit 0; }
           bad="$(gh api "$API/actions/runs/$RUN/attempts/$ATTEMPT/jobs" --jq '[.jobs[] | select(.conclusion != "success")]')"
           n="$(jq length <<< "$bad")"; untaken="$(jq '[.[] | select((.runner_name // "") == "")] | length' <<< "$bad")"
           echo "$n jobs didn't succeed, $untaken of them never had a machine"
