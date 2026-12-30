@@ -250,9 +250,15 @@ final class BureauRemote {
         case ("POST", "/key"):
             guard let code = r.query["code"].flatMap({ UInt16($0) }) else { return .error(400, "code") }
             let flags = UInt(r.query["flags"] ?? "0") ?? 0
-            let chars = [36: "\r", 48: "\t", 51: "\u{7f}", 53: "\u{1b}", 49: " "][Int(code)] ?? ""
+            let chars = r.query["chars"] ?? [36: "\r", 48: "\t", 51: "\u{7f}", 53: "\u{1b}", 49: " "][Int(code)] ?? ""
             press(code, chars, flags)
             return .json(["ok": true])
+        case ("POST", "/keys"):
+            // The keyboard's Command and Control exchanged on the iPhone or not; release: Command let go (after ⌘Tab).
+            if let on = r.query["swapped"] { DeskKeys.setSwapped(on != "0") }
+            if r.query["release"] != nil { hub.switcher.commit() }
+            return .json(["swapped": DeskKeys.swapped, "switcher": hub.switcher.apps.map(\.name), "chosen": hub.switcher.chosen,
+                          "search": hub.spotlight.open, "results": hub.spotlight.results.map(\.title)])
         case ("POST", "/stick"):
             // The touch stick's position (x and y from -1 to 1, y up) as the stick sends it to the game.
             guard let x = num("x"), let y = num("y") else { return .error(400, "x and y") }
@@ -294,6 +300,17 @@ final class BureauRemote {
         case ("POST", "/update"):
             let ok = ZerethUpdate.shared.remote(onlyConnect: r.query["check"] != nil)
             return ok ? .json(["ok": true]) : .error(409, "no known version, or an update is under way")
+        case ("GET", "/smooth"):
+            return .json(BureauSmooth.shared.last)
+        case ("POST", "/smooth"):
+            // The desk's real pictures per second on its display, while the pointer goes round (still=1: not); off: what
+            // to leave out meanwhile (glass,shadows,windows,wallpaper). The answer comes with GET /smooth.
+            let off = Set((r.query["off"] ?? "").split(separator: ",").map(String.init))
+            // like=mouse: moved as a Bluetooth mouse; paced=0 or 1: with or without MousePace, until told otherwise.
+            if let on = r.query["paced"] { MacScreenUIView.pacing = on != "0" }
+            let ok = BureauSmooth.shared.run(seconds: Double(num("seconds") ?? 5), moving: r.query["still"] == nil, off: off,
+                                             mouse: r.query["like"] == "mouse")
+            return ok ? .json(["ok": true]) : .error(409, "already measuring, or no desk to measure")
         default:
             return .error(404, "unknown: \(r.method) \(r.path)")
         }

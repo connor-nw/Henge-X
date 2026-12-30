@@ -1405,24 +1405,86 @@ final class BureauWebView: WKWebView {
         return find(self) as? UIKeyInput
     }
 
+    /// While a field of the page has the keyboard, the desk hears nothing of its keys but these: Safari's shortcuts, the
+    /// desk's own (⌘H, ⌘M, ⌘Q, ⌘Tab, ⌘Space) and, with Command and Control exchanged (DeskKeys), the text's and the
+    /// page's, which WebKit then takes for Control's.
     override var keyCommands: [UIKeyCommand]? {
-        let cmd = UIKeyModifierFlags.command
-        let list: [(String, UIKeyModifierFlags)] = [("l", cmd), ("t", cmd), ("w", cmd), ("r", cmd), ("[", cmd), ("]", cmd),
-                                                    ("[", [cmd, .shift]), ("]", [cmd, .shift]), ("=", cmd), ("-", cmd),
-                                                    ("0", cmd), ("d", cmd)]
-        return (super.keyCommands ?? []) + list.map { input, flags in
-            let c = UIKeyCommand(input: input, modifierFlags: flags, action: #selector(shortcut(_:)))
-            c.wantsPriorityOverSystemBehavior = true
-            return c
+        let cmd = DeskKeys.command, shift: UIKeyModifierFlags = [cmd, .shift]
+        func make(_ list: [(String, UIKeyModifierFlags)], _ action: Selector) -> [UIKeyCommand] {
+            list.map { input, flags in
+                let c = UIKeyCommand(input: input, modifierFlags: flags, action: action)
+                c.wantsPriorityOverSystemBehavior = true
+                return c
+            }
         }
+        var out = make([("l", cmd), ("t", cmd), ("w", cmd), ("r", cmd), ("[", cmd), ("]", cmd), ("[", shift), ("]", shift),
+                        ("=", cmd), ("-", cmd), ("0", cmd), ("d", cmd), ("h", cmd), ("m", cmd), ("q", cmd), (",", cmd),
+                        ("f", cmd), ("g", cmd), ("g", shift), ("n", cmd), ("n", shift), ("\t", cmd), ("\t", shift), (" ", cmd)],
+                       #selector(shortcut(_:)))
+        if DeskKeys.swapped {
+            out += make([("c", cmd), ("x", cmd), ("v", cmd), ("a", cmd), ("z", cmd), ("z", shift), ("b", cmd), ("i", cmd), ("u", cmd)],
+                        #selector(edit(_:)))
+            out += [UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow, UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow]
+                .flatMap { make([($0, cmd), ($0, shift)], #selector(moveCaret(_:))) }
+            out += make([("\u{8}", cmd)], #selector(deleteLine(_:)))
+            out += make([("k", cmd), ("/", cmd), (".", cmd), ("j", cmd), ("e", cmd), ("k", shift), ("\r", cmd)], #selector(tellPage(_:)))
+        }
+        return (super.keyCommands ?? []) + out
     }
 
     @objc private func shortcut(_ c: UIKeyCommand) {
-        let codes: [String: UInt16] = ["l": 37, "t": 17, "w": 13, "r": 15, "[": 33, "]": 30, "=": 24, "-": 27, "0": 29, "d": 2]
+        let codes: [String: UInt16] = ["l": 37, "t": 17, "w": 13, "r": 15, "[": 33, "]": 30, "=": 24, "-": 27, "0": 29, "d": 2,
+                                       "h": 4, "m": 46, "q": 12, ",": 43, "f": 3, "g": 5, "n": 45, "\t": 48, " ": 49]
         guard let input = c.input, let code = codes[input] else { return }
         var flags = BureauBrowser.command
         if c.modifierFlags.contains(.shift) { flags |= BureauBrowser.shift }
-        _ = browser?.shortcut(code: code, flags: flags)
+        BureauHub.shared.key(true, code, input, flags)
+        BureauHub.shared.key(false, code, input, flags)
+    }
+
+    @objc private func edit(_ c: UIKeyCommand) {
+        let shifted = c.modifierFlags.contains(.shift)
+        let action: Selector
+        switch c.input {
+        case "c": action = #selector(UIResponderStandardEditActions.copy(_:))
+        case "x": action = #selector(UIResponderStandardEditActions.cut(_:))
+        case "v": action = #selector(UIResponderStandardEditActions.paste(_:))
+        case "a": action = #selector(UIResponderStandardEditActions.selectAll(_:))
+        case "b": action = #selector(UIResponderStandardEditActions.toggleBoldface(_:))
+        case "i": action = #selector(UIResponderStandardEditActions.toggleItalics(_:))
+        case "u": action = #selector(UIResponderStandardEditActions.toggleUnderline(_:))
+        default:
+            let undo = (textInput as? UIResponder)?.undoManager ?? undoManager
+            if shifted { if undo?.canRedo == true { undo?.redo() } } else if undo?.canUndo == true { undo?.undo() }
+            return
+        }
+        if !UIApplication.shared.sendAction(action, to: nil, from: c, for: nil) {
+            BureauBrowser.log("⌘\(c.input?.uppercased() ?? "") found no field to act on")
+        }
+    }
+
+    @objc private func moveCaret(_ c: UIKeyCommand) {
+        let back = c.input == UIKeyCommand.inputLeftArrow || c.input == UIKeyCommand.inputUpArrow
+        let line = c.input == UIKeyCommand.inputLeftArrow || c.input == UIKeyCommand.inputRightArrow
+        evaluateJavaScript("getSelection().modify('\(c.modifierFlags.contains(.shift) ? "extend" : "move")','\(back ? "backward" : "forward")','\(line ? "line" : "document")boundary')",
+                           completionHandler: nil)
+    }
+
+    @objc private func deleteLine(_ c: UIKeyCommand) {
+        evaluateJavaScript("(function(){var s=getSelection();if(s.isCollapsed||document.activeElement.selectionStart===document.activeElement.selectionEnd)s.modify('extend','backward','lineboundary');document.execCommand('delete')})()",
+                           completionHandler: nil)
+    }
+
+    /// ⌘K and the like, for the page: with the Command key, as on a Mac.
+    @objc private func tellPage(_ c: UIKeyCommand) {
+        let names: [String: (String, String, Int)] = ["k": ("k", "KeyK", 75), "/": ("/", "Slash", 191), ".": (".", "Period", 190),
+                                                      "j": ("j", "KeyJ", 74), "e": ("e", "KeyE", 69), "\r": ("Enter", "Enter", 13)]
+        guard let n = c.input.flatMap({ names[$0] }) else { return }
+        evaluateJavaScript("""
+        (function(){var a=document.activeElement||document.body,o={key:'\(n.0)',code:'\(n.1)',keyCode:\(n.2),which:\(n.2),metaKey:true,
+        shiftKey:\(c.modifierFlags.contains(.shift)),bubbles:true,cancelable:true,composed:true};
+        a.dispatchEvent(new KeyboardEvent('keydown',o));a.dispatchEvent(new KeyboardEvent('keyup',o));})()
+        """, completionHandler: nil)
     }
 }
 

@@ -10,11 +10,11 @@ import UIKit
 @MainActor
 final class BureauSettings {
     enum Page: Int, CaseIterable {
-        case wifi, battery, general, appearance, dock, wallpaper, displays, apps, passwords
+        case wifi, battery, general, appearance, dock, wallpaper, displays, apps, passwords, keyboard
         /// General's sub-panes: a Mac's, then what is Zereth's own.
         case about, update, storage, language, jit, memory, log
 
-        static let sidebar: [[Page]] = [[.wifi, .battery], [.general, .appearance, .dock, .displays, .wallpaper], [.apps, .passwords]]
+        static let sidebar: [[Page]] = [[.wifi, .battery], [.general, .appearance, .dock, .displays, .wallpaper], [.apps, .passwords], [.keyboard]]
 
         var title: String {
             switch self {
@@ -27,6 +27,7 @@ final class BureauSettings {
             case .displays: return DeskText.t("Displays")
             case .apps: return DeskText.t("Apps")
             case .passwords: return DeskText.t("Passwords")
+            case .keyboard: return DeskText.t("Keyboard")
             case .about: return DeskText.t("About")
             case .update: return DeskText.t("Software Update")
             case .storage: return DeskText.t("Storage")
@@ -52,6 +53,7 @@ final class BureauSettings {
             case .displays: return "pane-displays"
             case .apps: return "pane-apps"
             case .passwords: return "pane-passwords"
+            case .keyboard: return "pane-keyboard"
             case .about: return "pane-about"
             case .update: return "pane-update"
             case .storage: return "pane-storage"
@@ -75,6 +77,7 @@ final class BureauSettings {
             case .displays: return ("sun.max.fill", blue)
             case .apps: return ("square.grid.3x3.fill", grey)
             case .passwords: return ("key.fill", grey)
+            case .keyboard: return ("keyboard.fill", grey)
             case .about: return ("laptopcomputer", grey)
             case .update: return ("gear.badge", grey)
             case .storage: return ("internaldrive.fill", grey)
@@ -88,7 +91,7 @@ final class BureauSettings {
 
     /// What a slider sets, and what a switch turns on.
     enum Slide { case glass, dockSize }
-    enum Switch { case bounces, dots }
+    enum Switch { case bounces, dots, swappedKeys }
 
     enum Action {
         case page(Page), back, forward
@@ -274,6 +277,10 @@ final class BureauSettings {
             y += size.height + 10
             toggles([(DeskText.t("Animate opening applications"), .bounces, DeskTheme.dockBounces),
                      (DeskText.t("Show indicators for open applications"), .dots, DeskTheme.dockDots)])
+
+        case .keyboard:
+            toggles([(DeskText.t("keys.swapped"), .swappedKeys, DeskKeys.swapped)])
+            footnote(DeskText.t("keys.footnote"))
 
         case .storage:
             let home = URL(fileURLWithPath: NSHomeDirectory())
@@ -586,6 +593,7 @@ final class BureauSettings {
         case .slide(let what):
             sliding = (what, f)
             slide(what, at: p.x, in: f)
+        case .flip(.swappedKeys): DeskKeys.setSwapped(!DeskKeys.swapped)
         case .flip(let what):
             let key = what == .bounces ? DeskTheme.dockBouncesKey : DeskTheme.dockDotsKey
             UserDefaults.standard.set(!(what == .bounces ? DeskTheme.dockBounces : DeskTheme.dockDots), forKey: key)

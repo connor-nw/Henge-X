@@ -118,6 +118,15 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         placeArrow()
     }
 
+    /// An iPhone's mouse goes through AssistiveTouch, whose click is a touch of a finger's type: only its size, which has
+    /// no tolerance, tells it from a finger (as Slashplayed's sp_finger).
+    private var padByAssistive = false
+    private var fingerMoves = 0, assistiveMoves = 0, hoverMoves = 0
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if g === padGestures.first { padByAssistive = touch.majorRadiusTolerance == 0 }
+        return true
+    }
+
     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
         padGestures.contains(g) && padGestures.contains(other)
     }
@@ -187,6 +196,7 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         guard !dragging, g.state == .changed || g.state == .began else { return }
         let t = g.translation(in: self)
         g.setTranslation(.zero, in: self)
+        if padByAssistive { assistiveMoves += 1 } else { fingerMoves += 1 }
         let d = pointerDelta(t)
         moveCursor(to: CGPoint(x: cursor.x + d.x, y: cursor.y + d.y))
         pointerEvent(tapDrag ? 6 : 5, clicks: 0)
@@ -240,9 +250,24 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private var inputReport: Timer?
     private func reportInput() {
         let m = MacAppInput.self
+        if !mice.isEmpty, mouseEvents == 0, !mouseSilenceLogged {
+            mouseSilenceLogged = true
+            HengeLog.log("macapps", "mouse: there, but no movement from it in 5 s (still, or its movement does not arrive)")
+        }
+        let fromMouse = mouseEvents
+        if mouseGaps.count > 60 {
+            let g = mouseGaps.sorted()
+            func at(_ q: Double) -> String { String(format: "%.1f", g[min(Int(Double(g.count) * q), g.count - 1)]) }
+            HengeLog.log("macapps", "mouse rhythm: \(g.count) packets of \(fromMouse) movements; gaps \(at(0.5)) ms median, \(at(0.9)) ms at 90%, \(at(0.98)) ms at 98%")
+        }
+        mouseGaps = []
+        mouseEvents = 0
+        if fromMouse > 0 { mouseSilenceLogged = true } // it works: only a mouse silent from the start is logged
+        let ways = "\(fromMouse) from the mouse, \(fingerMoves) by a finger, \(assistiveMoves) by AssistiveTouch's touch; its pointer hovered \(hoverMoves)"
+        fingerMoves = 0; assistiveMoves = 0; hoverMoves = 0
         guard m.moves + m.presses + m.scrolls + m.keys > 0 else { return }
         HengeLog.log("macapps", "input (\(trackpad ? "trackpad" : "touch") mode\(MacScreenHub.shared.process != nil ? ", own process" : "")): "
-                     + "\(m.moves) pointer moves, \(m.presses) presses, \(m.scrolls) scroll steps, \(m.keys) keys; "
+                     + "\(m.moves) pointer moves (\(ways)), \(m.presses) presses, \(m.scrolls) scroll steps, \(m.keys) keys; "
                      + "pointer at \(Int(cursor.x)),\(Int(cursor.y))\(dragging ? ", a drag held" : "")")
         m.moves = 0; m.presses = 0; m.scrolls = 0; m.keys = 0
     }
@@ -515,7 +540,27 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     }
 
     @objc private func hovered(_ g: UIHoverGestureRecognizer) {
-        guard !mouseDrives else { return }
+        let at = g.location(in: self)
+        if g.state == .changed { hoverMoves += 1 }
+        defer { lastHover = at }
+        if mouseDrives {
+            // The mouse is there, AssistiveTouch's pointer moves on the phone, and GameController says nothing of it:
+            // that pointer's movement is the mouse's (it stops at the phone's edges, but it moves).
+            // Only after several in a row without it: when both speak, the first of a movement may come here first.
+            guard g.state == .changed, CACurrentMediaTime() - lastMouseMove > 0.5, atDesk else { return }
+            silentHovers += 1
+            guard silentHovers > 6 else { return }
+            let d = pointerDelta(CGPoint(x: at.x - lastHover.x, y: at.y - lastHover.y))
+            guard d != .zero else { return }
+            if !hoverDrivesLogged {
+                hoverDrivesLogged = true
+                HengeLog.log("macapps", "mouse: nothing from GameController, its pointer on the phone drives the desk's")
+            }
+            notePace()
+            moveCursor(to: CGPoint(x: cursor.x + d.x, y: cursor.y + d.y))
+            pointerEvent(5, clicks: 0)
+            return
+        }
         if g.state == .began || g.state == .changed {
             mouse(5, g.location(in: self), clicks: 0)
             arrow.isHidden = true // a mouse or trackpad shows its own pointer
@@ -549,6 +594,18 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private var mice: [GCMouse] = []
     private var mouseObservers: [NSObjectProtocol] = []
     private var heldButtons = 0
+    /// The view the mice's handlers belong to. A mouse has one handler, shared by every view: when the desk starts
+    /// again (a display that comes or goes, as at launch), the new view takes the mouse before the old one leaves its
+    /// window, and the old one then took the handlers away: a mouse that is there and moves nothing (2026-12-29).
+    private static weak var mouseOwner: MacScreenUIView?
+    /// What the mouse itself moved since the last report (a finger on the phone's trackpad counts as pointer moves too).
+    private var mouseEvents = 0
+    private var mouseSilenceLogged = false
+    private var lastMouseMove: CFTimeInterval = 0, lastPace: CFTimeInterval = 0
+    private var lastHover = CGPoint.zero
+    private var hoverDrivesLogged = false
+    private var silentHovers = 0
+    private var mouseGaps: [Double] = []
     /// A GCMouse is driving the pointer: iOS's own pointer events (AssistiveTouch's) are left out.
     private var mouseDrives: Bool { !mice.isEmpty && atDesk }
     private var atDesk: Bool {
@@ -560,6 +617,8 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         mouseObservers = []
         mice.forEach { forget($0) }
         mice = []
+        pace?.stop()
+        pace = nil
         guard on else { return }
         GCMouse.mice().forEach { take($0) }
         mouseObservers.append(NotificationCenter.default.addObserver(forName: .GCMouseDidConnect, object: nil, queue: .main) { [weak self] n in
@@ -578,6 +637,9 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     private func take(_ m: GCMouse) {
         guard !mice.contains(where: { $0 === m }), let input = m.mouseInput else { return }
         mice.append(m)
+        Self.mouseOwner = self
+        mouseEvents = 0
+        mouseSilenceLogged = false
         HengeLog.log("macapps", "mouse: \(m.vendorName ?? "?") drives the pointer at the desk")
         input.mouseMovedHandler = { [weak self] _, dx, dy in
             MainActor.assumeIsolated { self?.mouseMoved(Double(dx), Double(dy)) }
@@ -594,7 +656,8 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     }
 
     private func forget(_ m: GCMouse) {
-        guard let input = m.mouseInput else { return }
+        heldButtons = 0
+        guard Self.mouseOwner == nil || Self.mouseOwner === self, let input = m.mouseInput else { return }
         input.mouseMovedHandler = nil
         input.leftButton.pressedChangedHandler = nil
         input.rightButton?.pressedChangedHandler = nil
@@ -602,12 +665,43 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         input.scroll.valueChangedHandler = nil
     }
 
-    private func mouseMoved(_ dx: Double, _ dy: Double) {
-        guard atDesk else { return }
-        moveCursor(to: CGPoint(x: cursor.x + dx, y: cursor.y + dy)) // GameController's y runs up, as the Mac's
-        pointerEvent(heldButtons & 1 != 0 ? 6 : heldButtons & 2 != 0 ? 7 : 5, clicks: 0)
-        MacAppInput.raw(dx, dy)
+    /// Bluetooth brings movements in packets: what the eye sees is the gap between packets, not the count.
+    private func notePace() {
+        let now = CACurrentMediaTime(), gap = (now - lastPace) * 1000
+        lastPace = now
+        if gap > 2, gap < 100 { mouseGaps.append(gap) }
     }
+
+    private func mouseMoved(_ dx: Double, _ dy: Double) {
+        mouseEvents += 1
+        lastMouseMove = CACurrentMediaTime()
+        silentHovers = 0
+        notePace()
+        guard atDesk else { return }
+        MacAppInput.raw(dx, dy)
+        // GameController's y runs up, as the Mac's.
+        if Self.pacing, let pace = startPace() { pace.add(dx, dy, at: CACurrentMediaTime()) } else { mouseMove(dx, dy) }
+    }
+
+    private func mouseMove(_ dx: Double, _ dy: Double) {
+        moveCursor(to: CGPoint(x: cursor.x + dx, y: cursor.y + dy))
+        pointerEvent(heldButtons & 1 != 0 ? 6 : heldButtons & 2 != 0 ? 7 : 5, clicks: 0)
+    }
+
+    /// The mouse's movement brought to the display's own frames (MousePace). Off only to compare (BureauSmooth).
+    static var pacing = true
+    private var pace: MousePace?
+    private func startPace() -> MousePace? {
+        guard let screen = MacScreenHub.shared.bureau?.view?.window?.windowScene?.screen
+                ?? MacScreenHub.shared.external?.window?.windowScene?.screen ?? window?.windowScene?.screen else { return nil }
+        if let pace, pace.screen === screen { return pace }
+        pace?.stop()
+        pace = MousePace(screen: screen) { [weak self] dx, dy in self?.mouseMove(dx, dy) }
+        return pace
+    }
+
+    /// A movement as the mouse would report it, to measure the pointer with none at hand (BureauSmooth).
+    func playMouse(_ dx: Double, _ dy: Double) { mouseMoved(dx, dy) }
 
     /// A mouse's clicks counted as AppKit counts them (a second press soon after, near the first, is a double click):
     /// GameController reports presses only.
@@ -617,6 +711,7 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
 
     private func mouseButton(_ index: Int, _ down: Bool) {
         guard atDesk else { return }
+        pace?.settle() // the button is where the mouse is, not where the last frame showed it
         if down { heldButtons |= 1 << index } else { heldButtons &= ~(1 << index) }
         if down {
             let again = Date().timeIntervalSince(lastPress) < 0.4 && hypot(cursor.x - lastPressAt.x, cursor.y - lastPressAt.y) < 6
@@ -672,7 +767,11 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         var rest = Set<UIPress>()
         for p in presses {
-            guard let k = p.key, let code = MacKeys.hid(k.keyCode) else { rest.insert(p); continue }
+            guard let k = p.key, let code = MacKeys.hid(k.keyCode) else {
+                if let k = p.key { DeskKeys.shared.modifier(k.keyCode.rawValue, true, by: "UIKit") }
+                rest.insert(p)
+                continue
+            }
             MacAppInput.key(true, code.0, MacKeys.chars(k, code), MacKeys.flags(k.modifierFlags))
         }
         if !rest.isEmpty { super.pressesBegan(rest, with: event) }
@@ -681,7 +780,11 @@ final class MacScreenUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
         var rest = Set<UIPress>()
         for p in presses {
-            guard let k = p.key, let code = MacKeys.hid(k.keyCode) else { rest.insert(p); continue }
+            guard let k = p.key, let code = MacKeys.hid(k.keyCode) else {
+                if let k = p.key { DeskKeys.shared.modifier(k.keyCode.rawValue, false, by: "UIKit") }
+                rest.insert(p)
+                continue
+            }
             MacAppInput.key(false, code.0, MacKeys.chars(k, code), MacKeys.flags(k.modifierFlags))
         }
         if !rest.isEmpty { super.pressesEnded(rest, with: event) }
@@ -810,12 +913,14 @@ enum MacKeys {
         return k.characters
     }
 
+    @MainActor
     static func flags(_ m: UIKeyModifierFlags) -> UInt {
         var f: UInt = 0
         if m.contains(.shift) { f |= 1 << 17 }
-        if m.contains(.control) { f |= 1 << 18 }
         if m.contains(.alternate) { f |= 1 << 19 }
-        if m.contains(.command) { f |= 1 << 20 }
+        // Exchanged on the iPhone for iOS to let them through (DeskKeys), exchanged back.
+        if m.contains(DeskKeys.swapped ? .command : .control) { f |= 1 << 18 }
+        if m.contains(DeskKeys.command) { f |= 1 << 20 }
         return f
     }
 }

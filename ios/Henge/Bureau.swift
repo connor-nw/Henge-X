@@ -148,6 +148,9 @@ final class BureauHub {
     let files = BureauFiles()
     let settings = BureauSettings()
     let store = BureauStore()
+    /// ⌘Tab's apps and ⌘Space's search (DeskKeys.swift).
+    let switcher = BureauSwitcher()
+    let spotlight = BureauSpotlight()
     let photos = BureauPhotos()
     let calendar = BureauCalendar()
     private(set) lazy var menus = BureauMenus(self)
@@ -533,6 +536,9 @@ final class BureauHub {
         }
         ZerethUpdate.shared.start()
         store.onChange = { [weak self] in self?.view?.storeChanged() }
+        switcher.onChange = { [weak self] in self?.view?.keyPanelsChanged() }
+        spotlight.onChange = { [weak self] in self?.view?.keyPanelsChanged() }
+        DeskKeys.shared.start()
         photos.onChange = { [weak self] in self?.view?.photosChanged() }
         calendar.onChange = { [weak self] in self?.view?.calendarChanged() }
         Self.log("desktop up: \(dock.count) items in the Dock (\(dock.map(\.name).joined(separator: ", ")))")
@@ -550,6 +556,8 @@ final class BureauHub {
     func end(keeping: Bool = false) {
         guard running else { return }
         running = false
+        switcher.cancel()
+        spotlight.close()
         BureauRemote.shared.stop()
         overlayTouch?.cancel()
         overlayTouch = nil
@@ -815,10 +823,48 @@ final class BureauHub {
         let p = CGPoint(x: x, y: y)
         pointer(at: p)
         if overlay(type, at: p) { return }
+        if spotlight.open || switcher.shown || panelPress {
+            // Over the desk: a press is theirs, with its release; one outside closes them.
+            let down = CGPoint(x: p.x, y: size.height - p.y)
+            switch type {
+            case 1, 3, 25:
+                panelPress = true
+                if spotlight.open { spotlight.press(down, desk: size) } else { switcher.press(down, desk: size) }
+            case 2, 4, 26: panelPress = false
+            default: if spotlight.open { spotlight.hover(down, desk: size) }
+            }
+            return
+        }
         switch type {
         case 1, 3, 25: press(type, p, clicks, flags)
         case 2, 4, 26: release(type, p, clicks, flags)
         default: move(type, p, clicks, flags)
+        }
+    }
+
+    private var panelPress = false
+
+    /// The app the switcher chose: its last window in front, out of the Dock if they are all there.
+    func bringApp(_ key: String) {
+        guard let e = entries.last(where: { $0.key == key && !$0.minimized }) ?? entries.last(where: { $0.key == key }) else { return }
+        if focused !== e { takeKeys() }
+        focus(e)
+    }
+
+    /// The hardware keyboard goes to the desk: a page's field that had it would keep the letters.
+    func takeKeys() {
+        endBrowserEditing(except: nil)
+        for e in entries { if let w = e.browser?.current?.webView, w.textInput != nil { w.endEditing(true) } }
+        MacScreenHub.shared.view?.takeKeyboard(soft: false)
+    }
+
+    /// A Dock item's name in the desk's language.
+    func shownName(_ item: BureauDockItem) -> String {
+        switch item.key {
+        case "files": return DeskText.finder
+        case "settings": return DeskText.t("System Settings")
+        case "browser", "wow": return item.name
+        default: return item.app == nil ? DeskText.t(item.name) : item.name
         }
     }
 
@@ -1092,7 +1138,33 @@ final class BureauHub {
         }
     }
 
-    func key(_ down: Bool, _ code: UInt16, _ chars: String, _ flags: UInt) {
+    func key(_ down: Bool, _ raw: UInt16, _ chars: String, _ flags: UInt) {
+        // The desk's own shortcuts go by the letter; a Mac app and the game get the key as it is.
+        let code = DeskKeys.shortcutCode(raw, chars: chars, flags: flags)
+        if switcher.active {
+            guard down else { return }
+            switch code {
+            case 48: switcher.step(back: flags & (1 << 17) != 0)
+            case 124: switcher.step(back: false)
+            case 123: switcher.step(back: true)
+            case 12: switcher.act(quit: true)
+            case 4: switcher.act(quit: false)
+            case 36, 76: switcher.commit()
+            case 53: switcher.cancel()
+            default: break
+            }
+            return
+        }
+        if flags & (1 << 20) != 0, flags & (1 << 18 | 1 << 19) == 0, code == 48 || code == 49 {
+            if down {
+                if code == 48 { spotlight.close(); switcher.step(back: flags & (1 << 17) != 0) } else { spotlight.toggle() }
+            }
+            return
+        }
+        if spotlight.open {
+            if down { spotlight.key(code, chars, flags) }
+            return
+        }
         if menus.opened != nil {
             if down { _ = menus.key(code: code) }
             return
@@ -1145,7 +1217,7 @@ final class BureauHub {
         }
         guard let e = focused, !e.unified, !e.minimized else { return }
         let hex = chars.utf8.map { String(format: "%02x", $0) }.joined()
-        e.process?.send("key \(down ? 1 : 0) \(code) \(flags) \(hex)")
+        e.process?.send("key \(down ? 1 : 0) \(raw) \(flags) \(hex)")
     }
 
     /// A mouse's raw movement (the phone's GCMouse): the game turns its camera with it while it holds the pointer.
@@ -2177,6 +2249,7 @@ final class BureauUIView: UIView {
         noteLabel.clipsToBounds = true
         noteLabel.isHidden = true
         canvas.addSubview(noteLabel)
+        canvas.addSubview(keyPanel)
         Self.shape(arrow, .arrow)
         // Black with a white edge and a soft shadow, as a Mac's.
         arrow.fillColor = UIColor.black.cgColor
@@ -2242,6 +2315,36 @@ final class BureauUIView: UIView {
     func deskRect(fromWindow r: CGRect) -> CGRect {
         let c = canvas.convert(r, from: nil)
         return CGRect(x: c.minX / k, y: hub.size.height - c.maxY / k, width: c.width / k, height: c.height / k)
+    }
+
+    /// ⌘Tab's apps or ⌘Space's search, over everything but the pointer.
+    private let keyPanel = BureauOverlayView()
+    func keyPanelsChanged() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        let icon: (String) -> UIImage? = { [weak self] key in
+            guard let self else { return nil }
+            if let item = self.hub.dock.first(where: { $0.key == key }) { return self.icon(for: item) }
+            return nil
+        }
+        let f: CGRect, radius: CGFloat, paint: (CGRect) -> Void
+        if hub.spotlight.open {
+            f = hub.spotlight.frame(in: hub.size)
+            radius = hub.spotlight.results.isEmpty ? f.height / 2 : 24
+            paint = BureauOverlayView.spotlight(hub.spotlight, icon: icon)
+        } else if hub.switcher.shown {
+            f = hub.switcher.frame(in: hub.size)
+            radius = 34
+            paint = BureauOverlayView.switcher(hub.switcher, desk: hub.size, icon: icon)
+        } else {
+            keyPanel.hide()
+            return
+        }
+        canvas.bringSubviewToFront(keyPanel)
+        keyPanel.frame = f
+        DeskTheme.round(keyPanel, radius)
+        keyPanel.show(paint, scale: max(2, (2 * shownScale * fold).rounded()))
     }
 
     private let controlView = UIVisualEffectView(effect: nil)
@@ -3226,6 +3329,22 @@ final class BureauUIView: UIView {
                 s.draw(at: CGPoint(x: (size.width - s.size.width) / 2, y: (size.height - s.size.height) / 2))
             }
         }
+    }
+}
+
+extension BureauUIView {
+    /// While the desk's smoothness is measured (BureauSmooth): parts of it left out, all back with none.
+    func leaveOut(_ off: Set<String>) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        dockView.effect = off.contains("glass") ? nil : DeskTheme.material()
+        windows.isHidden = off.contains("windows")
+        wallpaperView.isHidden = off.contains("wallpaper")
+        let none = off.contains("shadows")
+        for v in [markView, clockLabel, wifiView, batteryView, controlsView] as [UIView] { v.layer.opacity = none ? 0 : 1 }
+        for v in windows.subviews { v.layer.shadowOpacity = none ? 0 : v.layer.shadowOpacity }
+        CATransaction.commit()
+        if off.isEmpty { hub.entries.forEach { layout($0) } }
     }
 }
 
