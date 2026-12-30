@@ -18,29 +18,8 @@ cd "$IOS"
 xcodegen generate >/dev/null
 DD="$IOS/build/DerivedData"
 mkdir -p "$IOS/build"
-# Optional APIs newer than some SDKs: compiled in only when this SDK has them. Decided by type-checking a
-# one-line probe against the SDK (not by searching headers), as WindowsiOS X does for UIHingeInteraction.
-CONDITIONS='$(inherited)'
-SDK_PATH="$(xcrun --sdk iphoneos --show-sdk-path)"
-PROBE="$IOS/build/probe_scene_accessory.swift"
-printf 'import SwiftUI\n@available(iOS 27.0, *) func probe(_ v: some View) -> some View { v.sceneAccessory { ExternalNonInteractiveAccessory { Color.black } } }\n' > "$PROBE"
-if xcrun --sdk iphoneos swiftc -typecheck -sdk "$SDK_PATH" -target arm64-apple-ios17.0 "$PROBE" >/dev/null 2>&1; then
-    CONDITIONS="$CONDITIONS HENGE_SCENE_ACCESSORY"
-    echo "iOS SDK $(xcrun --sdk iphoneos --show-sdk-version): external display scene accessory (iOS 27) compiled in"
-else
-    echo "iOS SDK $(xcrun --sdk iphoneos --show-sdk-version): no scene accessory API; external displays use the scene delegate on every iOS"
-fi
-rm -f "$PROBE"
-# The iPhone Duo's hinge sensor (UIHingeInteraction, iOS 27.1 SDK), as WindowsiOS X probes it.
-PROBE="$IOS/build/probe_hinge.swift"
-printf 'import UIKit\n@available(iOS 27.1, *) func probe(_ v: UIView) { v.addInteraction(UIHingeInteraction { _, u in if let h = u.hinge { _ = (h.status.rawValue, Double(h.angle)) } }) }\n' > "$PROBE"
-if xcrun --sdk iphoneos swiftc -typecheck -sdk "$SDK_PATH" -target arm64-apple-ios17.0 "$PROBE" >/dev/null 2>&1; then
-    CONDITIONS="$CONDITIONS HENGEX_HINGE"
-    echo "UIHingeInteraction: yes (iPhone Duo hinge sensor compiled in)"
-else
-    echo "UIHingeInteraction: not in this SDK, building without the hinge sensor"
-fi
-rm -f "$PROBE"
+# Optional APIs newer than some SDKs: compiled in only when this SDK has them.
+CONDITIONS='$(inherited)'" $("$IOS/scripts/conditions.sh")"
 xcodebuild -project Henge.xcodeproj -scheme Henge -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
     -derivedDataPath "$DD" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
     SWIFT_ACTIVE_COMPILATION_CONDITIONS="$CONDITIONS" build > "$DD.buildlog" 2>&1 || {
@@ -93,3 +72,7 @@ done
 ( cd "$STAGE" && zip -qry "$STAGE/package.tmp" Payload )
 mv -f "$STAGE/package.tmp" "$OUT" # atomic: a half-written IPA never sits where the good one was
 echo "==> $OUT ($(du -h "$OUT" | cut -f1))"
+# The patches of this very build, beside it (HENGE_PATCHES: their folder).
+if [ -n "$HENGE_PATCHES" ]; then
+    for p in "$HENGE_PATCHES"/*.swift(N); do "$IOS/scripts/build_patch.sh" "$(dirname "$OUT")/${p:t:r}.patch" "$p"; done
+fi

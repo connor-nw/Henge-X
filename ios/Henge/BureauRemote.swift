@@ -300,6 +300,13 @@ final class BureauRemote {
         case ("POST", "/update"):
             let ok = ZerethUpdate.shared.remote(onlyConnect: r.query["check"] != nil)
             return ok ? .json(["ok": true]) : .error(409, "no known version, or an update is under way")
+        case ("GET", "/patch"):
+            let p = ZerethPatch.shared
+            return .json(["loaded": p.loaded, "waiting": p.waiting, "failure": orNull(p.failure), "busy": p.busy])
+        case ("POST", "/patch"):
+            // The patches published for this build: looked for, or taken (Face ID on the iPhone).
+            if r.query["check"] != nil { ZerethPatch.shared.check() } else { ZerethPatch.shared.apply() }
+            return .json(["ok": true])
         case ("GET", "/smooth"):
             return .json(BureauSmooth.shared.last)
         case ("POST", "/smooth"):

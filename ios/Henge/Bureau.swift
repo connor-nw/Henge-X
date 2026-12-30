@@ -520,6 +520,7 @@ final class BureauHub {
 
     func begin() {
         guard !running else { return }
+        ZerethPatch.shared.start()
         running = true
         if let home = Self.home {
             for sub in ["Downloads", "Documents", "Desktop"] {
@@ -543,9 +544,43 @@ final class BureauHub {
         calendar.onChange = { [weak self] in self?.view?.calendarChanged() }
         Self.log("desktop up: \(dock.count) items in the Dock (\(dock.map(\.name).joined(separator: ", ")))")
         for e in entries { fit(e, from: keptSize) }
+        if entries.isEmpty, !session.reopened { reopenWindows() }
+        session.reopened = true
         view?.rebuild()
         if let f = focused { focus(f) }
         BureauRemote.shared.start()
+        session.start()
+    }
+
+    /// The windows Zereth had when it closed, back in their places: an update, or iOS, may close it at any time.
+    let session = BureauSession()
+
+    private func reopenWindows() {
+        guard let last = session.last, !last.windows.isEmpty, session.mayReopen() else { return }
+        for w in last.windows {
+            switch w.kind {
+            case "files": showFiles()
+            case "settings": showSettings(page: w.page.flatMap(BureauSettings.Page.init(rawValue:)))
+            case "store": showStore()
+            case "photos": showPhotos()
+            case "calendar": showCalendar()
+            case "browser":
+                let pages = (w.pages ?? []).compactMap(URL.init(string:))
+                if w.key == "browser" {
+                    openBrowserWindow(private: false, reopening: pages.isEmpty ? nil : (pages, w.active ?? 0))
+                } else if let app = BureauWebApps.shared.apps.first(where: { $0.key == w.key }) {
+                    openWebApp(app, reopening: pages.isEmpty ? nil : (pages, w.active ?? 0))
+                } else { continue }
+            default: continue
+            }
+            guard let e = entries.last else { continue }
+            e.frame = w.frame
+            e.savedFrame = w.saved
+            e.minimized = w.minimized
+            fit(e, from: last.size)
+        }
+        focused = entries.last { !$0.minimized }
+        Self.log("\(entries.count) windows back as they were")
     }
 
     /// The desk as it was when the display changed, for its windows to take the same places on the next.
@@ -555,6 +590,7 @@ final class BureauHub {
     /// app in a process of its own has a screen of the old display's size, and stops.
     func end(keeping: Bool = false) {
         guard running else { return }
+        session.stop()
         running = false
         switcher.cancel()
         spotlight.close()
@@ -1703,9 +1739,9 @@ final class BureauHub {
     }
 
     /// A site's window as an app (BureauWebApps); its links to other sites open in the browser.
-    private func openWebApp(_ app: BureauWebApp) {
+    private func openWebApp(_ app: BureauWebApp, reopening: (pages: [URL], active: Int)? = nil) {
         let e = BureauEntry(.browser, key: app.key, name: app.name)
-        let b = BureauBrowser(restore: false, app: app)
+        let b = BureauBrowser(restore: false, app: app, reopening: reopening)
         e.browser = b
         b.onExternal = { [weak self] url in
             guard let self else { return }
@@ -1730,10 +1766,10 @@ final class BureauHub {
     }
 
     /// A browser window (⌘N), or a private one (⇧⌘N): the first opens the tabs left open, the others a new tab.
-    private func openBrowserWindow(private isPrivate: Bool) {
+    private func openBrowserWindow(private isPrivate: Bool, reopening: (pages: [URL], active: Int)? = nil) {
         let others = entries.filter { $0.key == "browser" }.count
         let e = BureauEntry(.browser, key: "browser", name: BureauBrowser.appName)
-        let b = BureauBrowser(private: isPrivate, restore: others == 0)
+        let b = BureauBrowser(private: isPrivate, restore: others == 0, reopening: reopening)
         e.browser = b
         b.onNewWindow = { [weak self] p in self?.openBrowserWindow(private: p) }
         b.onChange = { [weak self, weak e] in

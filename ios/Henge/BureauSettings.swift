@@ -351,6 +351,14 @@ final class BureauSettings {
                 note = why
                 button = vpn ? "Connect LocalDevVPN" : "Try Again"
             }
+            let fixes = ZerethPatch.shared
+            if fixes.waiting > 0 {
+                list.append(row(DeskText.t("Quick fix"), DeskText.t(fixes.busy ? "Installing…" : "Ready")))
+                button = fixes.busy ? nil : "Apply Now"
+                note = fixes.failure ?? DeskText.t("update.fix")
+            } else if !fixes.loaded.isEmpty {
+                list.append(row(DeskText.t("Quick fixes in use"), "\(fixes.loaded.count)"))
+            }
             rows(list)
             if case .working(let step, let part) = u.phase {
                 let box = CGRect(x: x, y: y, width: w, height: 70)

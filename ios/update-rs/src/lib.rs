@@ -83,9 +83,25 @@ pub unsafe extern "C" fn zereth_update_sign(
         let app = sign::unpack(Path::new(&ipa), Path::new(&folder), &report)?;
         report.say(1, 0.0);
         sign::sign(&app, &bundle_id, key, certificate, profile)?;
+        #[cfg(target_vendor = "apple")]
+        sign::check(&app)?;
         report.say(1, 1.0);
         Ok(())
     })
+}
+
+/// Signs one library in place, for the running app to open. As zereth_update_sign otherwise.
+///
+/// # Safety
+/// As zereth_update_sign.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn zereth_update_sign_library(
+    file: *const c_char, identifier: *const c_char,
+    key: *const u8, key_len: usize, certificate: *const u8, certificate_len: usize, profile: *const u8, profile_len: usize,
+) -> *mut c_char {
+    let texts = unsafe { (text(file), text(identifier)) };
+    let (key, certificate, profile) = unsafe { (bytes(key, key_len), bytes(certificate, certificate_len), bytes(profile, profile_len)) };
+    caught(move || sign::sign_library(Path::new(&texts.0?), &texts.1?, key, certificate, profile))
 }
 
 /// Installs the app signed in `folder` over the pairing (`pairing`, an RPPairing plist), the phone answering at

@@ -2,7 +2,7 @@
 //! The IPA unpacked, given this iPhone's identifiers and signed.
 
 use crate::Report;
-use apple_codesign_quick::{BundleSigningSettings, ProvisioningProfile, RustCryptoCmsSigner, sign_bundle};
+use apple_codesign_quick::{BundleSigningSettings, MachOSigningConfig, ProvisioningProfile, RustCryptoCmsSigner, sign_bundle, sign_macho_file};
 use der::{Decode, referenced::OwnedToRef};
 use plist::{Dictionary, Value};
 use rsa::pkcs1::DecodeRsaPrivateKey;
@@ -67,14 +67,9 @@ fn id(d: &Dictionary) -> Result<String, String> {
     d.get("CFBundleIdentifier").and_then(Value::as_string).map(str::to_string).ok_or_else(|| "a bundle without an identifier".into())
 }
 
-pub fn sign(app: &Path, bundle_id: &str, key: &[u8], certificate: &[u8], profile_data: &[u8]) -> Result<(), String> {
+/// The profile, and the signer whose certificate it lists.
+fn signer(key: &[u8], certificate: &[u8], profile_data: &[u8]) -> Result<(ProvisioningProfile, RustCryptoCmsSigner), String> {
     let profile = ProvisioningProfile::parse(profile_data).map_err(|e| format!("the profile: {e}"))?;
-    let team = profile.team_id().to_string();
-    // The profile must be this app's: iOS would refuse anything else, after the running app was already stopped.
-    let allowed = profile.entitlements().get("application-identifier").and_then(Value::as_string).unwrap_or_default();
-    if allowed != format!("{team}.{bundle_id}") {
-        return Err(format!("the profile is for {allowed}, not for {bundle_id}"));
-    }
     if let Some(end) = profile.plist().get("ExpirationDate").and_then(Value::as_date) {
         if std::time::SystemTime::from(end) < std::time::SystemTime::now() {
             return Err("the profile has expired".into());
@@ -91,6 +86,23 @@ pub fn sign(app: &Path, bundle_id: &str, key: &[u8], certificate: &[u8], profile
         .map_err(|_| "the certificate's key can't be read".to_string())?;
     if public.n() != key.n() {
         return Err("the key isn't the certificate's".into());
+    }
+
+    let mut candidates: Vec<Certificate> = profile.certificate_chain_der().iter().filter_map(|c| Certificate::from_der(c).ok()).collect();
+    for c in [&include_bytes!("AppleWWDRCAG3.cer")[..], &include_bytes!("apple_root.cer")[..]] {
+        candidates.push(Certificate::from_der(c).map_err(|e| e.to_string())?);
+    }
+    let chain = chain(&cert, &candidates)?;
+    Ok((profile, RustCryptoCmsSigner::new(key, cert, chain)))
+}
+
+pub fn sign(app: &Path, bundle_id: &str, key: &[u8], certificate: &[u8], profile_data: &[u8]) -> Result<(), String> {
+    let (profile, signer) = signer(key, certificate, profile_data)?;
+    let team = profile.team_id().to_string();
+    // The profile must be this app's: iOS would refuse anything else, after the running app was already stopped.
+    let allowed = profile.entitlements().get("application-identifier").and_then(Value::as_string).unwrap_or_default();
+    if allowed != format!("{team}.{bundle_id}") {
+        return Err(format!("the profile is for {allowed}, not for {bundle_id}"));
     }
 
     // This iPhone's identifiers, as every install so far gave them: the app's own, and it before the extensions' ends.
@@ -118,12 +130,6 @@ pub fn sign(app: &Path, bundle_id: &str, key: &[u8], certificate: &[u8], profile
         ids.push(new);
     }
 
-    let mut candidates: Vec<Certificate> = profile.certificate_chain_der().iter().filter_map(|c| Certificate::from_der(c).ok()).collect();
-    for c in [&include_bytes!("AppleWWDRCAG3.cer")[..], &include_bytes!("apple_root.cer")[..]] {
-        candidates.push(Certificate::from_der(c).map_err(|e| e.to_string())?);
-    }
-    let chain = chain(&cert, &candidates)?;
-    let signer = RustCryptoCmsSigner::new(key, cert, chain);
     let mut settings = BundleSigningSettings::new(&team, profile.entitlements().clone(), Some(&signer));
     settings.embedded_mobileprovision = Some(profile_data);
     for i in &ids {
@@ -131,6 +137,73 @@ pub fn sign(app: &Path, bundle_id: &str, key: &[u8], certificate: &[u8], profile
         settings.entitlements_by_bundle_id.insert(i.clone(), profile.entitlements().clone());
     }
     sign_bundle(app, &settings).map_err(|e| format!("signing: {e}"))
+}
+
+/// A library signed in place, for the running app to open (iOS asks that it be of the app's own team).
+pub fn sign_library(file: &Path, identifier: &str, key: &[u8], certificate: &[u8], profile_data: &[u8]) -> Result<(), String> {
+    let (profile, signer) = signer(key, certificate, profile_data)?;
+    let none = Dictionary::new();
+    let config = MachOSigningConfig::new(identifier, profile.team_id(), &none, Some(&signer));
+    let new = file.with_extension("signing");
+    fs::copy(file, &new).map_err(|e| at(&new, e))?;
+    sign_macho_file(&new, &config).map_err(|e| format!("signing: {e}"))?;
+    // A file of its own, never one iOS may already have looked at.
+    fs::rename(&new, file).map_err(|e| at(file, e))
+}
+
+/// Every library and program of the signed app shown to iOS as it will be when it opens them: an update it would refuse
+/// is stopped here, while the running app is still whole.
+#[cfg(target_vendor = "apple")]
+pub fn check(app: &Path) -> Result<(), String> {
+    fn walk(folder: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+        for e in fs::read_dir(folder)? {
+            let p = e?.path();
+            if p.is_dir() {
+                walk(&p, out)?;
+            } else {
+                out.push(p);
+            }
+        }
+        Ok(())
+    }
+    #[repr(C)]
+    struct Signatures {
+        file_start: libc::off_t,
+        blob_start: *mut std::ffi::c_void,
+        blob_size: usize,
+        source: [u64; 8], // fs_fsignatures and what later systems add
+    }
+    const F_ADDFILESIGS_RETURN: i32 = 97;
+    let mut files = Vec::new();
+    walk(app, &mut files).map_err(|e| at(app, e))?;
+    let mut seen = 0;
+    for p in files {
+        let d = fs::read(&p).map_err(|e| at(&p, e))?;
+        if d.len() < 32 || d[..4] != [0xcf, 0xfa, 0xed, 0xfe] {
+            continue;
+        }
+        let word = |o: usize| u32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]) as usize;
+        let mut o = 32;
+        let mut place = None;
+        for _ in 0..word(16) {
+            if o + 16 > d.len() {
+                break;
+            }
+            if word(o) == 0x1d {
+                place = Some((word(o + 8), word(o + 12)));
+            }
+            o += word(o + 4).max(8);
+        }
+        let (start, size) = place.ok_or_else(|| at(&p, "it has no signature"))?;
+        let f = fs::File::open(&p).map_err(|e| at(&p, e))?;
+        use std::os::fd::AsRawFd;
+        let mut s = Signatures { file_start: 0, blob_start: start as *mut _, blob_size: size, source: [0; 8] };
+        if unsafe { libc::fcntl(f.as_raw_fd(), F_ADDFILESIGS_RETURN, &mut s) } < 0 {
+            return Err(at(&p, format!("iOS refuses its signature ({})", std::io::Error::last_os_error())));
+        }
+        seen += 1;
+    }
+    if seen == 0 { Err("the app has no program".into()) } else { Ok(()) }
 }
 
 /// The certificates from the signer's issuer up to a root.

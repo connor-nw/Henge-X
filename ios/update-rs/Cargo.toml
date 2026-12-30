@@ -14,13 +14,15 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 idevice = { version = "=0.1.69", default-features = false, features = ["ring", "remote_pairing", "tunnel_tcp_stack", "rsd", "tcp", "afc", "installation_proxy"] }
-apple-codesign-quick = "=0.1.0"
+# 0.1.0 with one change (its src/signature.rs, "Zereth:"): iOS refuses the libraries the original signs.
+apple-codesign-quick = { path = "apple-codesign-quick" }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "time", "fs"] }
 plist = "1.8"
 rsa = "0.9.9"
 x509-cert = "0.2.5"
 der = "0.7.10"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+libc = "0.2"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [profile.release]

@@ -97,6 +97,7 @@ final class ZerethUpdate {
     /// The pane opened: the answer it shows isn't an old one.
     func shown() {
         ZerethIdentity.takeIn()
+        ZerethPatch.shared.check()
         switch phase {
         case .idle, .upToDate, .unreachable: check()
         default: break
@@ -132,6 +133,7 @@ final class ZerethUpdate {
 
     /// What the pane's button does.
     func press() {
+        if ZerethPatch.shared.waiting > 0 { return ZerethPatch.shared.apply() }
         switch phase {
         case .available: begin()
         case .failed(_, let vpn):
@@ -215,8 +217,7 @@ final class ZerethUpdate {
             }
             try? FileManager.default.removeItem(at: ipa)
 
-            // iOS stops Zereth while it replaces it: a notification says when it can be opened again.
-            announce()
+            Self.log("signed, and iOS takes every part of it")
             phase = .working(.sending, 0)
             Self.log("handing it to iOS")
             let e = await Self.off({ UpdateLibrary.install(folder: signed, pairing: pairing, ports: ports) })
@@ -231,7 +232,7 @@ final class ZerethUpdate {
     }
 
     /// The library's calls wait for the network and the disk: on a thread of their own.
-    nonisolated private static func off<T: Sendable>(_ f: @escaping @Sendable () -> T) async -> T {
+    nonisolated static func off<T: Sendable>(_ f: @escaping @Sendable () -> T) async -> T {
         await withCheckedContinuation { c in
             Thread { c.resume(returning: f()) }.start()
         }
@@ -276,6 +277,8 @@ final class ZerethUpdate {
         // A late word of an earlier step changes nothing.
         let order: [Step] = [.connecting, .downloading, .signing, .sending, .installing]
         guard (order.firstIndex(of: step) ?? 0) >= (order.firstIndex(of: now) ?? 0) else { return }
+        // iOS stops Zereth while it replaces it: a notification says when it can be opened again.
+        if step == .installing, now != .installing { announce() }
         phase = .working(step, min(max(part, 0), 1))
     }
 
@@ -286,7 +289,7 @@ final class ZerethUpdate {
         content.title = "Zereth"
         content.body = DeskText.t("update.done")
         content.sound = .default
-        let request = UNNotificationRequest(identifier: Self.notice, content: content, trigger: UNTimeIntervalNotificationTrigger(timeInterval: 45, repeats: false))
+        let request = UNNotificationRequest(identifier: Self.notice, content: content, trigger: UNTimeIntervalNotificationTrigger(timeInterval: 12, repeats: false))
         let center = UNUserNotificationCenter.current()
         center.requestAuthorization(options: [.alert, .sound]) { ok, _ in if ok { center.add(request) } }
     }
@@ -370,10 +373,12 @@ enum ZerethIdentity {
 }
 
 /// libzereth_update.dylib (ios/update-rs), opened when it is needed. Each call returns what went wrong, or nil.
-private enum UpdateLibrary {
+enum UpdateLibrary {
     typealias Progress = @convention(c) (Int32, Double, UnsafeMutableRawPointer?) -> Void
     typealias Sign = @convention(c) (UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<UInt8>?, Int, UnsafePointer<UInt8>?, Int,
                                      UnsafePointer<UInt8>?, Int, Progress, UnsafeMutableRawPointer?) -> UnsafeMutablePointer<CChar>?
+    typealias SignLibrary = @convention(c) (UnsafePointer<CChar>, UnsafePointer<CChar>, UnsafePointer<UInt8>?, Int, UnsafePointer<UInt8>?, Int,
+                                            UnsafePointer<UInt8>?, Int) -> UnsafeMutablePointer<CChar>?
     typealias Install = @convention(c) (UnsafePointer<CChar>?, UnsafePointer<UInt8>?, Int, UnsafePointer<CChar>, UnsafePointer<UInt16>?, Int, Bool,
                                         Progress, UnsafeMutableRawPointer?) -> UnsafeMutablePointer<CChar>?
     typealias Free = @convention(c) (UnsafeMutablePointer<CChar>?) -> Void
@@ -410,6 +415,19 @@ private enum UpdateLibrary {
                 profile.withUnsafeBytes { p in
                     said(f(ipa.path, folder.path, bundleID, k.bindMemory(to: UInt8.self).baseAddress, k.count, c.bindMemory(to: UInt8.self).baseAddress, c.count,
                            p.bindMemory(to: UInt8.self).baseAddress, p.count, progress, nil))
+                }
+            }
+        }
+    }
+
+    /// A library signed in place (ZerethPatch).
+    static func signLibrary(_ file: URL, id: String, identity: ZerethIdentity.Opened, profile: Data) -> String? {
+        guard let f = symbol("zereth_update_sign_library", SignLibrary.self) else { return "libzereth_update.dylib" }
+        return identity.key.withUnsafeBytes { k in
+            identity.certificate.withUnsafeBytes { c in
+                profile.withUnsafeBytes { p in
+                    said(f(file.path, id, k.bindMemory(to: UInt8.self).baseAddress, k.count, c.bindMemory(to: UInt8.self).baseAddress, c.count,
+                           p.bindMemory(to: UInt8.self).baseAddress, p.count))
                 }
             }
         }

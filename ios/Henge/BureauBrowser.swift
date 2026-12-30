@@ -120,13 +120,14 @@ final class BureauBrowser: NSObject {
 
     var current: Tab? { tabs.indices.contains(active) ? tabs[active] : nil }
 
-    init(private: Bool = false, url: URL? = nil, restore: Bool = true, app: BureauWebApp? = nil) {
+    /// `reopening`: the pages a window had when Zereth last closed (BureauSession), the one shown first.
+    init(private: Bool = false, url: URL? = nil, restore: Bool = true, app: BureauWebApp? = nil, reopening: (pages: [URL], active: Int)? = nil) {
         isPrivate = `private`
         self.app = app
-        let url = app?.url ?? url
+        let url = reopening == nil ? app?.url ?? url : nil
         super.init()
         _ = Self.touchReport
-        let restored = url == nil && !`private` && restore ? BureauBrowserStore.shared.session : []
+        let restored = reopening?.pages ?? (url == nil && !`private` && restore ? BureauBrowserStore.shared.session : [])
         if restored.isEmpty {
             tabs = [Tab()]
             if let url { load(url, in: tabs[0]) }
@@ -136,7 +137,7 @@ final class BureauBrowser: NSObject {
                 tabs.append(t)
                 load(u, in: t)
             }
-            active = min(BureauBrowserStore.shared.sessionActive, tabs.count - 1)
+            active = min(max(reopening?.active ?? BureauBrowserStore.shared.sessionActive, 0), tabs.count - 1)
         }
         if tabs.count == 1 && current?.start == true { beginEditing() }
     }

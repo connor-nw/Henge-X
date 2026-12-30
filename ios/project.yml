@@ -52,6 +52,10 @@ targets:
         CODE_SIGN_ENTITLEMENTS: $(HENGE_ENTITLEMENTS)
         SWIFT_OBJC_BRIDGING_HEADER: Henge/HengeBridge.h
         TARGETED_DEVICE_FAMILY: "1,2"
+        # What a patch replaces while Zereth runs (ZerethPatch, scripts/build_patch.sh): every Swift function can be, by
+        # code that sees the private ones too, and the app's symbols stay where that code finds them.
+        OTHER_SWIFT_FLAGS: "$(inherited) -Xfrontend -enable-implicit-dynamic -Xfrontend -enable-private-imports"
+        LD_EXPORT_GLOBAL_SYMBOLS: YES
         LD_RUNPATH_SEARCH_PATHS:
           - "$(inherited)"
           - "@executable_path/Frameworks"
