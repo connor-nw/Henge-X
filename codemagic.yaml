@@ -1,6 +1,6 @@
 # Codemagic: the same build as .github/workflows/build-ipa.yml on Codemagic's Macs, for when GitHub has none to give.
-# Whichever is first publishes (ios/scripts/publish_release.sh). GITHUB_TOKEN, a secret of the group "github": a
-# fine-grained token of this repository alone, with "Contents: read and write".
+# It only builds: .github/workflows/cloud-build.yml starts it, takes what it made and publishes it, so Codemagic needs
+# no right on this repository.
 definitions:
   scripts:
     - &tools
@@ -10,14 +10,11 @@ definitions:
         xcodebuild -version
         xcrun -sdk iphoneos metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
         export HOMEBREW_NO_AUTO_UPDATE=1
-        for t in xcodegen meson ninja pkg-config cmake gh; do command -v "$t" >/dev/null || brew install "$t"; done
+        for t in xcodegen meson ninja pkg-config cmake; do command -v "$t" >/dev/null || brew install "$t"; done
         command -v rustup >/dev/null || curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
         export PATH="$HOME/.cargo/bin:$PATH"
         rustup default stable
         rustup target add aarch64-apple-ios
-  triggering: &once
-    events: [push]
-    cancel_previous_builds: true
 
 workflows:
   zereth:
@@ -26,7 +23,6 @@ workflows:
     max_build_duration: 40
     environment:
       xcode: 27.3
-      groups: [github]
       vars:
         HUSK: $CM_BUILD_DIR/../Husk
         IOS_DEPS: $CM_BUILD_DIR/../Husk/build/ios-arm64/sysroot
@@ -35,16 +31,6 @@ workflows:
         - $CM_BUILD_DIR/../Husk/third_party/build
         - $CM_BUILD_DIR/../Husk/build
         - $CM_BUILD_DIR/ios/build/update-rs
-    triggering:
-      <<: *once
-      branch_patterns:
-        - pattern: main
-          include: true
-          source: true
-    when:
-      changeset:
-        includes: ['.']
-        excludes: ['**/*.md', 'docs/**', 'Screenshots/**', '.github/**']
     scripts:
       - *tools
       - name: The iOS libraries the engine needs (Husk)
@@ -65,11 +51,6 @@ workflows:
           zsh tools/build_ios_restore.sh
           make ios-lib
           HENGE_IPA_OUT="$CM_BUILD_DIR/Henge-X.ipa" zsh ios/scripts/package_ipa.sh || { tail -n 200 ios/build/DerivedData.buildlog; exit 1; }
-      - name: Publish
-        script: |
-          set -euo pipefail
-          export GH_TOKEN="$GITHUB_TOKEN" GITHUB_REPOSITORY="$CM_REPO_SLUG"
-          bash ios/scripts/publish_release.sh "cloud-$BUILD_NUMBER" "$CM_COMMIT" "$CM_BUILD_DIR/Henge-X.ipa"
     artifacts:
       - Henge-X.ipa
 
@@ -79,18 +60,11 @@ workflows:
     max_build_duration: 15
     environment:
       xcode: 27.3
-      groups: [github]
-    triggering:
-      <<: *once
-      branch_patterns:
-        - pattern: 'patches/*'
-          include: true
-          source: true
     scripts:
-      - name: Build and publish
+      - name: Build
         script: |
           set -euo pipefail
-          export GH_TOKEN="$GITHUB_TOKEN" GITHUB_REPOSITORY="$CM_REPO_SLUG" HOMEBREW_NO_AUTO_UPDATE=1
-          command -v gh >/dev/null || brew install gh
           git fetch -q --unshallow 2>/dev/null || true
-          zsh ios/scripts/publish_patches.sh "$CM_BRANCH"
+          zsh ios/scripts/build_patches.sh "$CM_BRANCH" "$CM_BUILD_DIR/quick-fixes"
+    artifacts:
+      - quick-fixes/*

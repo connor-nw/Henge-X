@@ -1,7 +1,7 @@
 # .github/workflows/quick-fixes.yml
 #
 # A branch patches/<commit> holds quick fixes for the Zereth built from that commit (ios/Patches/*.swift): built here and
-# published for it to take while it runs (ios/scripts/publish_patches.sh). Codemagic does the same (codemagic.yaml).
+# published for it to take while it runs (ios/scripts/publish_patches.sh). Codemagic does the same (cloud-build.yml).
 
 name: Quick fixes
 
@@ -27,4 +27,6 @@ jobs:
       - name: Build and publish
         env:
           GH_TOKEN: ${{ github.token }}
-        run: zsh ios/scripts/publish_patches.sh "$GITHUB_REF_NAME"
+        run: |
+          zsh ios/scripts/build_patches.sh "$GITHUB_REF_NAME" "$RUNNER_TEMP/quick-fixes"
+          bash ios/scripts/publish_patches.sh "$GITHUB_REF_NAME" "$RUNNER_TEMP/quick-fixes"
