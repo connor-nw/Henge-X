@@ -49,7 +49,8 @@ compile() { # name extra-flags... -- files...
 
 # libzip: cmake makes its config headers and the library.
 if [ ! -f "$DEPS/libzip/lib/libzip.a" ]; then
-    cmake -S "$TP/libzip" -B "$DEPS/libzip" "${CMAKE_TARGET[@]}" -DCMAKE_OSX_ARCHITECTURES=arm64 \
+    # The SDK said outright: cmake would take SDKROOT's, and with a Mac's there it builds for Mac Catalyst.
+    cmake -S "$TP/libzip" -B "$DEPS/libzip" "${CMAKE_TARGET[@]}" -DCMAKE_OSX_SYSROOT="$SDK" -DCMAKE_OSX_ARCHITECTURES=arm64 \
         -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF \
         -DZLIB_INCLUDE_DIR="$SDK/usr/include" -DZLIB_LIBRARY="$SDK/usr/lib/libz.tbd" -DENABLE_COMMONCRYPTO=OFF \
         -DENABLE_GNUTLS=OFF -DENABLE_MBEDTLS=OFF -DENABLE_OPENSSL=OFF -DENABLE_WINDOWS_CRYPTO=OFF -DENABLE_BZIP2=OFF \

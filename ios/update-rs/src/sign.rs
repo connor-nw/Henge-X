@@ -151,8 +151,8 @@ pub fn sign_library(file: &Path, identifier: &str, key: &[u8], certificate: &[u8
     fs::rename(&new, file).map_err(|e| at(file, e))
 }
 
-/// Every library and program of the signed app shown to iOS as it will be when it opens them: an update it would refuse
-/// is stopped here, while the running app is still whole.
+/// Every library of the signed app shown to iOS as it will be when it opens them: an update it would refuse is stopped
+/// here, while the running app is still whole.
 #[cfg(target_vendor = "apple")]
 pub fn check(app: &Path) -> Result<(), String> {
     fn walk(folder: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
@@ -179,7 +179,9 @@ pub fn check(app: &Path) -> Result<(), String> {
     let mut seen = 0;
     for p in files {
         let d = fs::read(&p).map_err(|e| at(&p, e))?;
-        if d.len() < 32 || d[..4] != [0xcf, 0xfa, 0xed, 0xfe] {
+        // Libraries only: the kernel takes a program's signature from nowhere but its launch (ubc_cs_blob_add's
+        // CS_EXECSEG_MAIN_BINARY). The programs' are for iOS's installer to judge, before it replaces anything.
+        if d.len() < 32 || d[..4] != [0xcf, 0xfa, 0xed, 0xfe] || d[12] == 2 {
             continue;
         }
         let word = |o: usize| u32::from_le_bytes([d[o], d[o + 1], d[o + 2], d[o + 3]]) as usize;
@@ -203,7 +205,7 @@ pub fn check(app: &Path) -> Result<(), String> {
         }
         seen += 1;
     }
-    if seen == 0 { Err("the app has no program".into()) } else { Ok(()) }
+    if seen == 0 { Err("the app has no library".into()) } else { Ok(()) }
 }
 
 /// The certificates from the signer's issuer up to a root.

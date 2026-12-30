@@ -1,0 +1,79 @@
+# .github/workflows/cloud-build.yml
+#
+# The same builds as build-ipa.yml and quick-fixes.yml, on Codemagic's Macs (codemagic.yaml), for when GitHub has none to
+# give: this asks for the build, waits for it, takes what it made and publishes it. Whichever is first publishes.
+# The secret CODEMAGIC_TOKEN is the Codemagic account's API token; without it, nothing is done here.
+
+name: Cloud build
+
+on:
+  push:
+    branches: [main, 'patches/**']
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - 'Screenshots/**'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cloud-build-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  API: https://codemagic.io/api/v3
+  APP: 6b34f73f080199bef6aad88d
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build on Codemagic
+        id: build
+        env:
+          TOKEN: ${{ secrets.CODEMAGIC_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -n "$TOKEN" ] || { echo "::notice::no CODEMAGIC_TOKEN: GitHub's own build does it"; exit 0; }
+          # The token never appears on a command line.
+          printf 'header = "x-auth-token: %s"\n' "$TOKEN" > "$RUNNER_TEMP/auth"
+          case "$GITHUB_REF_NAME" in main) flow=zereth ;; *) flow=quick-fixes ;; esac
+          id="$(jq -n --arg b "$GITHUB_REF_NAME" --arg w "$flow" '{workflow_id: $w, branch: $b}' |
+            curl -fsS -K "$RUNNER_TEMP/auth" -H 'Content-Type: application/json' -d @- "$API/apps/$APP/builds" | jq -r '.data.id // .id')"
+          [[ "$id" =~ ^[0-9a-f]+$ ]]
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+          echo "https://codemagic.io/app/$APP/build/$id"
+          last=""
+          while sleep 10; do
+            curl -fsS -K "$RUNNER_TEMP/auth" "$API/builds/$id" > "$RUNNER_TEMP/build.json" || continue
+            s="$(jq -r .data.status "$RUNNER_TEMP/build.json")"
+            [ "$s" = "$last" ] || { echo "$(date -u +%T) $s"; last="$s"; }
+            case "$s" in finished) break ;; failed|canceled|timeout|skipped) jq -r '.data.failure_message // empty' "$RUNNER_TEMP/build.json"; exit 1 ;; esac
+          done
+          mkdir -p "$RUNNER_TEMP/made"; cd "$RUNNER_TEMP/made"
+          jq -r '.data.artifacts[] | [.name, .short_lived_download_url] | @tsv' "$RUNNER_TEMP/build.json" |
+            while IFS=$'\t' read -r name url; do echo "$name"; curl -fsSL -o "$(basename "$name")" "$url"; done
+          # Codemagic may put small files together in an archive.
+          for z in *.zip; do [ -f "$z" ] && unzip -qo "$z"; done
+          echo "flow=$flow" >> "$GITHUB_OUTPUT"
+      - name: Publish
+        if: steps.build.outputs.flow != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          made="$RUNNER_TEMP/made"
+          if [ "${{ steps.build.outputs.flow }}" = zereth ]; then
+            bash ios/scripts/publish_release.sh "cloud-$GITHUB_RUN_NUMBER" "$GITHUB_SHA" "$(find "$made" -name Henge-X.ipa | head -1)"
+          else
+            bash ios/scripts/publish_patches.sh "$GITHUB_REF_NAME" "$(dirname "$(find "$made" -name patches.json | head -1)")"
+          fi
+      - name: Stop the build no one waits for any more
+        if: cancelled() && steps.build.outputs.id != ''
+        run: curl -fsS -X POST -K "$RUNNER_TEMP/auth" "$API/builds/${{ steps.build.outputs.id }}/cancel" || true
+      - name: Forget the token
+        if: always()
+        run: rm -f "$RUNNER_TEMP/auth"

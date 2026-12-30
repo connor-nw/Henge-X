@@ -217,7 +217,7 @@ final class ZerethUpdate {
             }
             try? FileManager.default.removeItem(at: ipa)
 
-            Self.log("signed, and iOS takes every part of it")
+            Self.log("signed, and iOS takes its libraries")
             phase = .working(.sending, 0)
             Self.log("handing it to iOS")
             let e = await Self.off({ UpdateLibrary.install(folder: signed, pairing: pairing, ports: ports) })
